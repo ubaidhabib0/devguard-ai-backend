@@ -1,0 +1,97 @@
+import asyncio
+import logging
+import time
+from collections import OrderedDict, deque
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from starlette.concurrency import run_in_threadpool
+
+from . import assessments, auth, billing
+from .archive import ScanError
+from .db import Session
+from .queue import process_one
+
+log = logging.getLogger(__name__)
+requests_by_route = OrderedDict()
+
+
+async def worker(stop):
+    while not stop.is_set():
+        try:
+            if await run_in_threadpool(process_one):
+                continue
+        except Exception as exc:
+            log.error("Assessment worker database operation failed: %s", type(exc).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=0.6)
+        except asyncio.TimeoutError:
+            pass
+
+
+@asynccontextmanager
+async def lifespan(_):
+    stop = asyncio.Event()
+    task = asyncio.create_task(worker(stop))
+    yield
+    stop.set()
+    await task
+
+
+app = FastAPI(title="DevGuard AI", version="1.0.0", lifespan=lifespan)
+for router in (auth.router, assessments.router, billing.router):
+    app.include_router(router, prefix="/api/v1")
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    path = request.url.path.rstrip("/")
+    limits = {"/api/v1/auth/register": 8, "/api/v1/auth/login": 20, "/api/v1/auth/session/login": 20}
+    if request.method == "POST" and (path in limits or path.startswith("/api/v1/assessments/") or path in {"/api/v1/billing/checkout", "/api/v1/billing/portal"}):
+        key = (request.client.host if request.client else "unknown", path)
+        now = time.monotonic()
+        window = requests_by_route.setdefault(key, deque())
+        requests_by_route.move_to_end(key)
+        if len(requests_by_route) > 2048:
+            requests_by_route.popitem(last=False)
+        while window and window[0] <= now - 60:
+            window.popleft()
+        if len(window) >= limits.get(path, 25):
+            return JSONResponse({"detail": "Too many requests. Try again in a minute."}, status_code=429, headers={"Retry-After": "60", "Cache-Control": "no-store"})
+        window.append(now)
+        if path != "/api/v1/assessments/zip":
+            payload = bytearray()
+            async for chunk in request.stream():
+                if len(payload) + len(chunk) > 32768:
+                    return JSONResponse({"detail": "The request exceeds the allowed size."}, status_code=413)
+                payload.extend(chunk)
+            request._body = bytes(payload)
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.exception_handler(ScanError)
+async def invalid_scan(_: Request, error: ScanError):
+    return JSONResponse({"detail": str(error)}, status_code=422)
+
+
+@app.get("/")
+def root():
+    return {"service": "DevGuard AI", "docs": "/docs"}
+
+
+@app.get("/health")
+@app.get("/api/v1/health")
+def health(response: Response):
+    try:
+        with Session() as db:
+            db.execute(text("SELECT 1 FROM assessments LIMIT 1"))
+    except Exception:
+        response.status_code = 503
+        return {"status": "database_unavailable"}
+    return {"status": "ok"}
