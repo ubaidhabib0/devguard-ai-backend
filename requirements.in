@@ -1,0 +1,14 @@
+fastapi>=0.115,<1
+uvicorn>=0.34,<1
+SQLAlchemy>=2.0,<2.1
+psycopg[binary]>=3.2,<4
+pydantic[email]>=2.10,<3
+PyJWT>=2.10,<3
+bcrypt>=4.2,<6
+httpx[socks]>=0.28,<1
+dnspython>=2.7,<3
+reportlab>=4.3,<5
+stripe>=12,<16
+tomli>=2,<3; python_version < '3.11'
+idna>=3.10,<4
+packaging>=24,<27

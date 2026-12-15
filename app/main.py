@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import assessments, auth, billing
 from .archive import ScanError
+from .config import PRODUCTION
 from .db import Session
 from .queue import process_one
 
@@ -40,9 +41,19 @@ async def lifespan(_):
     await task
 
 
-app = FastAPI(title="DevGuard AI", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="DevGuard AI", version="1.1.0", lifespan=lifespan)
 for router in (auth.router, assessments.router, billing.router):
     app.include_router(router, prefix="/api/v1")
+
+
+def security_headers(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if PRODUCTION:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    return response
 
 
 @app.middleware("http")
@@ -59,20 +70,17 @@ async def guard(request: Request, call_next):
         while window and window[0] <= now - 60:
             window.popleft()
         if len(window) >= limits.get(path, 25):
-            return JSONResponse({"detail": "Too many requests. Try again in a minute."}, status_code=429, headers={"Retry-After": "60", "Cache-Control": "no-store"})
+            return security_headers(JSONResponse({"detail": "Too many requests. Try again in a minute."}, status_code=429, headers={"Retry-After": "60"}))
         window.append(now)
         if path != "/api/v1/assessments/zip":
             payload = bytearray()
             async for chunk in request.stream():
                 if len(payload) + len(chunk) > 32768:
-                    return JSONResponse({"detail": "The request exceeds the allowed size."}, status_code=413)
+                    return security_headers(JSONResponse({"detail": "The request exceeds the allowed size."}, status_code=413))
                 payload.extend(chunk)
             request._body = bytes(payload)
     response = await call_next(request)
-    if request.url.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    return response
+    return security_headers(response)
 
 
 @app.exception_handler(ScanError)
@@ -91,6 +99,8 @@ def health(response: Response):
     try:
         with Session() as db:
             db.execute(text("SELECT 1 FROM assessments LIMIT 1"))
+            # A reachable database is not ready if the auth migration has not been applied.
+            db.execute(text("SELECT auth_version FROM users LIMIT 1"))
     except Exception:
         response.status_code = 503
         return {"status": "database_unavailable"}

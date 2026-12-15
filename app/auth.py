@@ -5,7 +5,7 @@ import bcrypt
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -48,8 +48,10 @@ def resolve_user(request: Request, db: Session = Depends(session_dependency)):
         if token and request.method not in {"GET", "HEAD", "OPTIONS"}:
             require_origin(request)
     try:
-        claims = jwt.decode(token or "", JWT_SECRET, algorithms=["HS256"], audience="devguard-api", issuer="devguard", options={"require": ["sub", "exp", "iat"]})
+        claims = jwt.decode(token or "", JWT_SECRET, algorithms=["HS256"], audience="devguard-api", issuer="devguard", options={"require": ["sub", "exp", "iat", "ver"]})
         user = db.get(User, claims["sub"])
+        if user is not None and (type(claims["ver"]) is not int or claims["ver"] != user.auth_version):
+            user = None
     except jwt.InvalidTokenError:
         user = None
     if user is None:
@@ -74,7 +76,7 @@ def profile(user):
 
 def issue_token(user):
     now = utc_now()
-    return jwt.encode({"sub": user.id, "iat": now, "exp": now + timedelta(seconds=TOKEN_SECONDS), "aud": "devguard-api", "iss": "devguard"}, JWT_SECRET, algorithm="HS256")
+    return jwt.encode({"sub": user.id, "ver": user.auth_version, "iat": now, "exp": now + timedelta(seconds=TOKEN_SECONDS), "aud": "devguard-api", "iss": "devguard"}, JWT_SECRET, algorithm="HS256")
 
 
 def authenticate(payload, db):
@@ -120,8 +122,20 @@ def login_session(payload: Login, request: Request, response: Response, db: Sess
 
 
 @router.post("/session/logout", status_code=204)
-def logout_session(request: Request, response: Response):
+def logout_session(request: Request, response: Response, db: Session = Depends(session_dependency)):
     require_origin(request)
+    try:
+        user = resolve_user(request, db)
+    except HTTPException as exc:
+        # Clearing an already expired or revoked session is an idempotent operation.
+        if exc.status_code != 401:
+            raise
+    else:
+        # A copied cookie or bearer token must stop working when the owner signs out.
+        # The version predicate also prevents a concurrent/stale logout revoking a new login.
+        db.execute(update(User).where(User.id == user.id, User.auth_version == user.auth_version)
+                   .values(auth_version=User.auth_version + 1))
+        db.commit()
     response.delete_cookie(COOKIE, path="/api", secure=PRODUCTION, httponly=True, samesite="lax")
 
 

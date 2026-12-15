@@ -1,0 +1,186 @@
+"""Security regression tests use the same isolated database as the flow suite."""
+import os
+import subprocess
+import sys
+import unittest
+from datetime import timedelta
+from unittest.mock import patch
+from uuid import uuid4
+
+# test_app initializes DATABASE_URL before importing application modules.
+from test_app import app, engine
+
+import jwt
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.auth import COOKIE
+from app.config import JWT_SECRET
+from app.db import Assessment, Base, Session, User, utc_now
+from app.main import requests_by_route
+from app.queue import process_one
+from app.archive import ScanError
+
+
+class AuthenticationSecurityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.environ.get("DEVGUARD_TEST_DATABASE_URL"):
+            Base.metadata.create_all(engine)
+
+    def setUp(self):
+        requests_by_route.clear()
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        self.origin = {"Origin": "http://testserver"}
+        self.credentials = {
+            "email": f"security-{uuid4().hex}@example.org",
+            "password": "security-test-password-123",
+        }
+
+    def register(self):
+        response = self.client.post("/api/v1/auth/register", headers=self.origin,
+                                    json={"name": "Security Reviewer", **self.credentials})
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    def test_logout_revokes_copied_cookie_and_bearer_and_allows_new_login(self):
+        self.register()
+        copied_token = self.client.cookies.get(COOKIE)
+        self.assertEqual(self.client.post("/api/v1/auth/session/logout", headers=self.origin).status_code, 204)
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 401)
+        self.assertEqual(self.client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {copied_token}"}).status_code, 401)
+        self.assertEqual(self.client.get("/api/v1/auth/me", headers={"Cookie": f"{COOKIE}={copied_token}"}).status_code, 401)
+        login = self.client.post("/api/v1/auth/session/login", headers=self.origin, json=self.credentials)
+        self.assertEqual(login.status_code, 200, login.text)
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 200)
+        # Replaying an older logout must not invalidate the newly issued session.
+        with TestClient(app) as stale:
+            self.assertEqual(stale.post("/api/v1/auth/session/logout", headers={**self.origin, "Authorization": f"Bearer {copied_token}"}).status_code, 204)
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 200)
+
+    def test_unversioned_expired_wrong_audience_and_tampered_tokens_fail(self):
+        user = self.register()
+        now = utc_now()
+        claims = {"sub": user["id"], "ver": 0, "iat": now, "exp": now + timedelta(hours=1),
+                  "aud": "devguard-api", "iss": "devguard"}
+        legacy = {key: value for key, value in claims.items() if key != "ver"}
+        cases = [
+            jwt.encode(legacy, JWT_SECRET, algorithm="HS256"),
+            jwt.encode({**claims, "exp": now - timedelta(seconds=1)}, JWT_SECRET, algorithm="HS256"),
+            jwt.encode({**claims, "aud": "another-service"}, JWT_SECRET, algorithm="HS256"),
+            jwt.encode({**claims, "ver": True}, JWT_SECRET, algorithm="HS256"),
+            jwt.encode(claims, "wrong-key-for-negative-security-test-12345", algorithm="HS256"),
+        ]
+        for token in cases:
+            with self.subTest(token_kind=cases.index(token)):
+                self.assertEqual(self.client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code, 401)
+
+    def test_cross_origin_logout_does_not_revoke_session(self):
+        self.register()
+        for origin in (None, "null", "https://foreign.example"):
+            headers = {"Origin": origin} if origin else {}
+            self.assertEqual(self.client.post("/api/v1/auth/session/logout", headers=headers).status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 200)
+
+    def test_production_session_cookie_flags(self):
+        with patch("app.auth.PRODUCTION", True):
+            response = self.client.post("/api/v1/auth/register", headers=self.origin,
+                                        json={"name": "Cookie Reviewer", **self.credentials})
+        self.assertEqual(response.status_code, 201, response.text)
+        cookie = response.headers["set-cookie"]
+        for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/api"):
+            self.assertIn(flag, cookie)
+        self.assertNotIn("password", response.text)
+        self.assertNotIn("auth_version", response.json())
+
+    def test_login_rate_limit_cannot_be_bypassed_by_forwarded_header(self):
+        for attempt in range(20):
+            response = self.client.post("/api/v1/auth/login", json={},
+                                        headers={"X-Forwarded-For": f"198.51.100.{attempt}"})
+            self.assertEqual(response.status_code, 422)
+        rejected = self.client.post("/api/v1/auth/login", json={}, headers={"X-Forwarded-For": "203.0.113.1"})
+        self.assertEqual(rejected.status_code, 429)
+        self.assertEqual(rejected.headers["Retry-After"], "60")
+        self.assertEqual(rejected.headers["Cache-Control"], "no-store")
+        self.assertEqual(rejected.headers["X-Content-Type-Options"], "nosniff")
+
+    def test_oversized_json_rejected_before_password_work(self):
+        with patch("app.auth.authenticate") as authenticate:
+            response = self.client.post("/api/v1/auth/login", content=b"x" * 32769,
+                                        headers={"Content-Type": "application/json"})
+        self.assertEqual(response.status_code, 413)
+        authenticate.assert_not_called()
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+
+    def test_health_requires_both_database_tables_and_auth_migration(self):
+        self.assertEqual(self.client.get("/api/v1/health").status_code, 200)
+        with patch("app.main.Session") as sessions:
+            sessions.return_value.__enter__.return_value.execute.side_effect = [None, RuntimeError("missing auth column")]
+            response = self.client.get("/api/v1/health")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"status": "database_unavailable"})
+        self.assertNotIn("auth column", response.text)
+
+
+class WorkerSecurityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.environ.get("DEVGUARD_TEST_DATABASE_URL"):
+            Base.metadata.create_all(engine)
+
+    def job(self, **overrides):
+        with Session.begin() as db:
+            user = User(name="Queue Reviewer", email=f"queue-{uuid4().hex}@example.org", password_hash="unused-test-hash")
+            db.add(user)
+            db.flush()
+            data = {"user_id": user.id, "source_type": "zip", "project_name": "Security test",
+                    "source_reference": "test.zip", "archive": b"private-source-code",
+                    "options": {"analysis_url": "https://example.org/?token=private"}}
+            data.update(overrides)
+            job = Assessment(**data)
+            db.add(job)
+            db.flush()
+            return job.id
+
+    def test_failed_job_removes_uploaded_source_and_sensitive_options(self):
+        job_id = self.job()
+        with patch("app.queue.run_job", side_effect=ScanError("Test archive rejected")):
+            self.assertTrue(process_one())
+        with Session() as db:
+            result = db.get(Assessment, job_id)
+            self.assertEqual(result.status, "failed")
+            self.assertIsNone(result.archive)
+            self.assertEqual(result.options, {})
+            self.assertIsNone(result.claim)
+
+    def test_expired_claim_is_retired_and_payload_purged(self):
+        job_id = self.job(status="processing", claim=str(uuid4()), updated_at=utc_now() - timedelta(minutes=6))
+        process_one()
+        with Session() as db:
+            result = db.get(Assessment, job_id)
+            self.assertEqual(result.status, "failed")
+            self.assertIsNotNone(result.completed_at)
+            self.assertIsNone(result.archive)
+            self.assertEqual(result.options, {})
+            self.assertIsNone(result.claim)
+
+
+class ProductionConfigurationTests(unittest.TestCase):
+    def config_process(self, **overrides):
+        environment = {**os.environ, "DEVGUARD_ENV": "production", "DATABASE_URL": "postgresql+psycopg://test:unused@localhost/test",
+                       "PUBLIC_ORIGIN": "https://devguard.example.org", "JWT_SECRET": "test-only-configuration-secret-long-enough"}
+        environment.update(overrides)
+        return subprocess.run([sys.executable, "-c", "import app.config"], env=environment, capture_output=True, text=True, timeout=5)
+
+    def test_production_rejects_insecure_defaults_and_environment_typos(self):
+        self.assertEqual(self.config_process().returncode, 0)
+        for values in ({"JWT_SECRET": ""}, {"PUBLIC_ORIGIN": "http://devguard.example.org"},
+                       {"DATABASE_URL": "sqlite:///./test.db"}, {"DEVGUARD_ENV": "prodution"}):
+            with self.subTest(values=values):
+                self.assertNotEqual(self.config_process(**values).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

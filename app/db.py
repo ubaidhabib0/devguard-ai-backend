@@ -30,12 +30,14 @@ class User(Base):
         CheckConstraint("role IN ('user', 'admin')", name="ck_user_role"),
         CheckConstraint("subscription_tier IN ('free', 'pro')", name="ck_user_tier"),
         CheckConstraint("scans_used >= 0", name="ck_user_usage"),
+        CheckConstraint("auth_version >= 0", name="ck_user_auth_version"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     name: Mapped[str] = mapped_column(String(80))
     email: Mapped[str] = mapped_column(String(254), unique=True)
     password_hash: Mapped[str] = mapped_column(String(100))
+    auth_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     role: Mapped[str] = mapped_column(String(10), default="user")
     subscription_tier: Mapped[str] = mapped_column(String(10), default="free")
     scans_used: Mapped[int] = mapped_column(Integer, default=0)
@@ -73,7 +75,10 @@ class Assessment(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+connection_options = {}
+if DATABASE_URL.startswith("postgresql"):
+    connection_options = {"connect_args": {"connect_timeout": 10}, "pool_timeout": 10}
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, hide_parameters=True, **connection_options)
 if engine.dialect.name == "sqlite":
     @event.listens_for(engine, "connect")
     def enable_constraints(connection, _):

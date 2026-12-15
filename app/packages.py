@@ -10,7 +10,28 @@ from packaging.version import InvalidVersion, Version
 
 MAX_METADATA_PACKAGES = 16
 NPM_NAME = re.compile(r"^(?:@[a-z0-9_-][a-z0-9._-]*/)?[a-z0-9_-][a-z0-9._-]{0,213}$")
-PYPI_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,130}$", re.I)
+PYPI_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,129}[a-z0-9])?$", re.I)
+
+
+def fetch_json(method, endpoint, *, timeout=6, max_bytes=2 * 1024 * 1024, headers=None, **kwargs):
+    """Read fixed-provider JSON within a byte budget, without automatic decompression."""
+    deadline = time.monotonic() + timeout
+    with httpx.stream(
+        method, endpoint, timeout=timeout, follow_redirects=False, trust_env=False,
+        headers={**(headers or {}), "Accept": "application/json", "Accept-Encoding": "identity"}, **kwargs,
+    ) as response:
+        response.raise_for_status()
+        if response.headers.get("Content-Encoding", "identity").lower().strip() not in {"", "identity"}:
+            raise ValueError("Compressed provider responses are unsupported.")
+        length = response.headers.get("Content-Length", "")
+        if length.isdecimal() and int(length) > max_bytes:
+            raise ValueError("Provider response exceeds the size limit.")
+        raw = bytearray()
+        for chunk in response.iter_raw(chunk_size=65536):
+            if time.monotonic() > deadline or len(raw) + len(chunk) > max_bytes:
+                raise ValueError("Provider response exceeded the scan limits.")
+            raw.extend(chunk)
+        return json.loads(raw)
 
 
 def fetch_metadata(package):
@@ -19,18 +40,8 @@ def fetch_metadata(package):
         endpoint = f"https://registry.npmjs.org/{quote(name, safe='')}/latest"
     else:
         endpoint = f"https://pypi.org/pypi/{quote(name, safe='')}/json"
-    deadline = time.monotonic() + 10
     try:
-        with httpx.stream("GET", endpoint, timeout=6, follow_redirects=False) as response:
-            response.raise_for_status()
-            raw = bytearray()
-            for chunk in response.iter_bytes():
-                if time.monotonic() > deadline:
-                    return package, {"status": "unavailable"}
-                if len(raw) + len(chunk) > 2 * 1024 * 1024:
-                    return package, {"status": "response_too_large"}
-                raw.extend(chunk)
-        data = json.loads(raw)
+        data = fetch_json("GET", endpoint)
         if ecosystem == "PyPI":
             data = data["info"]
         version = data.get("version")

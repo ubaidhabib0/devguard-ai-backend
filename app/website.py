@@ -15,6 +15,7 @@ import idna
 
 from .archive import ScanError
 from .config import WEB_RISK_API_KEY
+from .packages import fetch_json
 
 CHECKS = {"transport", "redirects", "headers", "cookies"}
 REDIRECTS = {301, 302, 303, 307, 308}
@@ -211,6 +212,16 @@ def finding(module, severity, title, evidence, recommendation, location=""):
     return dict(module=module, severity=severity, title=title, evidence=evidence, recommendation=recommendation, location=location)
 
 
+def framing_restricted(csp, x_frame_options):
+    policies = [directive.strip().split() for directive in csp.lower().split(";")]
+    ancestors = next((tokens[1:] for tokens in policies if tokens and tokens[0] == "frame-ancestors"), None)
+    if ancestors is not None:
+        # An enforced frame-ancestors directive overrides X-Frame-Options.
+        # A wildcard still permits arbitrary hostile sites to embed the page.
+        return bool(ancestors) and not any(token in {"*", "http:", "https:"} for token in ancestors)
+    return x_frame_options.lower().strip() in {"deny", "sameorigin"}
+
+
 def website_scan(url, checks):
     checks = set(checks)
     deadline = time.monotonic() + 16
@@ -242,8 +253,8 @@ def website_scan(url, checks):
         csp = headers.get("Content-Security-Policy", "")
         policies = {
             "Content-Security-Policy": (bool(csp.strip()), "Define a Content Security Policy scoped to the resources the site uses."),
-            "Strict-Transport-Security": (bool(tls and re.search(r"\bmax-age\s*=\s*[1-9][0-9]*", headers.get("Strict-Transport-Security", ""), re.I)), "Set an appropriate HSTS max-age after verifying HTTPS deployment."),
-            "Frame protection": (bool(re.search(r"(?:^|;)\s*frame-ancestors\s+\S", csp, re.I) or headers.get("X-Frame-Options", "").lower() in {"deny", "sameorigin"}), "Define CSP frame-ancestors or X-Frame-Options."),
+            "Strict-Transport-Security": (bool(tls and re.search(r"(?:^|;)\s*max-age\s*=\s*[1-9][0-9]*\s*(?:;|$)", headers.get("Strict-Transport-Security", ""), re.I)), "Set an appropriate HSTS max-age after verifying HTTPS deployment."),
+            "Frame protection": (framing_restricted(csp, headers.get("X-Frame-Options", "")), "Restrict CSP frame-ancestors to trusted origins or set X-Frame-Options."),
             "X-Content-Type-Options": (headers.get("X-Content-Type-Options", "").lower() == "nosniff", "Set X-Content-Type-Options to nosniff."),
             "Referrer-Policy": (bool(headers.get("Referrer-Policy", "").strip()), "Set a Referrer-Policy appropriate for the data in your URLs."),
         }
@@ -256,8 +267,9 @@ def website_scan(url, checks):
     if "cookies" in checks:
         for cookie in headers.get_all("Set-Cookie", [])[:30]:
             entry, *attributes = cookie.split(";")
-            keys = {attribute.partition("=")[0].strip().lower() for attribute in attributes}
-            missing = [attr for attr in ("secure", "httponly", "samesite") if attr not in keys]
+            parsed = {attribute.partition("=")[0].strip().lower(): attribute.partition("=")[2].strip().lower() for attribute in attributes}
+            keys = set(parsed)
+            missing = [attr for attr in ("secure", "httponly", "samesite") if attr not in keys or (attr == "samesite" and parsed[attr] not in {"strict", "lax", "none"})]
             name = entry.partition("=")[0].strip()[:80]
             cookies.append({"name": name, "attributes": sorted(keys), "missing": missing})
             if missing:
@@ -279,20 +291,19 @@ def reputation_lookup(url):
     if not WEB_RISK_API_KEY:
         return {"status": "unconfigured", "threat_types": []}
     try:
-        response = httpx.get(
-            "https://webrisk.googleapis.com/v1/uris:search",
-            params={"threatTypes": "SOCIAL_ENGINEERING", "uri": url, "key": WEB_RISK_API_KEY},
-            follow_redirects=False, timeout=5,
+        data = fetch_json(
+            "GET", "https://webrisk.googleapis.com/v1/uris:search",
+            params={"threatTypes": "SOCIAL_ENGINEERING", "uri": url},
+            headers={"X-Goog-Api-Key": WEB_RISK_API_KEY},
+            timeout=5, max_bytes=65536,
         )
-        response.raise_for_status()
-        data = response.json()
         if not isinstance(data, dict):
             raise ValueError
         types = data.get("threat", {}).get("threatTypes", [])
         if not isinstance(types, list) or (data and "SOCIAL_ENGINEERING" not in types):
             raise ValueError
         return {"status": "matched" if types else "no_match", "threat_types": types}
-    except (httpx.HTTPError, ValueError, AttributeError):
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError, RecursionError):
         return {"status": "unavailable", "threat_types": []}
 
 

@@ -125,9 +125,9 @@ class SafetyTests(unittest.TestCase):
         request.assert_called_once()
 
     @patch("app.project.dependency_metadata", return_value={"checked": 0, "eligible": 1})
-    @patch("app.project.httpx.post")
+    @patch("app.project.fetch_json")
     def test_static_evidence_and_advisories(self, query, _metadata):
-        query.return_value.json.return_value = {"results": [{"vulns": [{"id": "OSV-TEST", "modified": "2025-12-20T00:00:00Z"}]}]}
+        query.return_value = {"results": [{"vulns": [{"id": "OSV-TEST", "modified": "2025-12-20T00:00:00Z"}]}]}
         result = project_scan(zipped(SAMPLE_PROJECT))
         self.assertEqual(result["languages"]["Python"], 2)
         self.assertEqual(result["frameworks"], ["React"])

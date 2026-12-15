@@ -2,8 +2,8 @@
 
 FastAPI serves the API and processes queued assessments for project source, website configuration, and suspicious URLs. It writes findings and account data to PostgreSQL.
 
-1. Provision PostgreSQL 18 and run the migrations in `devguard-ai-database`.
-2. Deploy this service using its Dockerfile or Python 3.10. The container listens on `PORT` when set and otherwise uses port 8000.
+1. Provision PostgreSQL 18 and run `alembic upgrade head` from `devguard-ai-database` with the migration-owner connection. Release 1.1 requires migration `0002` (session revocation) before the new API is deployed.
+2. Deploy this service using its Dockerfile or Python 3.12. The container listens on `PORT` when set and otherwise uses port 8000.
 3. Set `BACKEND_URL` to this service’s origin in the frontend’s build environment.
 
 | Environment variable | Production value |
@@ -13,16 +13,48 @@ FastAPI serves the API and processes queued assessments for project source, webs
 | `DATABASE_URL` | Private runtime-role URL using `postgresql+psycopg://` and the provider’s TLS settings |
 | `JWT_SECRET` | Stable secret generated from at least 32 random bytes |
 
-Use the host’s secrets configuration. For local runs from a PowerShell terminal, first set `$env:DATABASE_URL` to a migrated PostgreSQL development database. With Python 3.10 installed, run:
+Use the host’s secrets configuration. Never put database credentials or API keys in Git. Production rejects missing secrets, SQLite, a non-HTTPS origin, and unknown environment names. Use a separate runtime database role with only the required table permissions, and the provider's certificate-verifying TLS option where supported.
+
+For local runs from a PowerShell terminal, first set `$env:DATABASE_URL` to a migrated PostgreSQL development database. With Python 3.12 installed, run:
 
 ```powershell
-py -3.10 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.txt
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
 
-The health check is `/api/v1/health`. The backend’s default local `PUBLIC_ORIGIN` is `http://localhost:3000`. Use a persistent service for the assessment worker and allow DNS plus direct public TCP on ports 80 and 443 for website configuration checks. Configure the hosting network to restrict scanner access to infrastructure addresses.
+The health check is `/api/v1/health` (also `/health`). It checks the assessments table and the session-revocation schema. A missing database migration returns HTTP 503. The backend’s default local `PUBLIC_ORIGIN` is `http://localhost:3000`. The frontend proxies `/api` to the backend, so browser cookies and requests stay on the frontend origin; a public cross-origin API URL is not needed in the browser.
+
+Use a persistent service for the assessment worker and allow DNS plus direct public TCP on ports 80 and 443 for website configuration checks. Configure the hosting network to restrict scanner access to infrastructure addresses. Failed, expired, and completed jobs discard stored ZIP payloads and full URL options; saved reports remain available to their owner.
+
+## Authentication and request protection
+
+Browser authentication uses HttpOnly, SameSite=Lax cookies, with Secure enabled in production. Cookie-authenticated changes require an exact match to `PUBLIC_ORIGIN`. Bearer tokens are available for API clients and expire after eight hours. Sign-out now invalidates **all existing sessions and bearer tokens for that account** in the database, including copied cookies. Tokens issued before release 1.1 are rejected; existing users must sign in again after the deployment. Sign-out with an already expired or revoked session still clears the cookie.
+
+Assessment history and PDF downloads are restricted to the authenticated owner. Account scan quotas are enforced atomically in PostgreSQL. Request bodies, active jobs per user, uploaded archives, scanner responses, and report findings are bounded.
+
+Uploads accept standard stored or Deflate ZIP members. Bzip2/LZMA, ZIP64, split archives, links, duplicate names, traversal paths, paths deeper than 32 components, and paths longer than 1,024 UTF-8 bytes are rejected. Source inspection stops at its analysis deadline; Python files above 40,000 tokens skip AST inspection with a coverage note. Reports retain up to 300 individual findings and preserve the full severity totals so truncation is visible.
+
+The built-in request limiter is per API process and uses the client address supplied by Uvicorn. It does not accept a caller's `X-Forwarded-For` as an identity on its own. In a proxy deployment, only trust the actual proxy addresses through `FORWARDED_ALLOW_IPS` and ensure that the proxy overwrites client-supplied forwarding headers. Do not set a wildcard on a backend that also accepts direct untrusted traffic. Configure a shared ingress rate limiter before scaling to multiple replicas or relying on per-client limits across different servers.
+
+## Optional services
 
 Optional integrations use `WEB_RISK_API_KEY` for consent-based reputation checks. Stripe uses `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, and `STRIPE_PRICE_YEARLY`. Register `/api/v1/billing/webhook` on the API host for Checkout, subscription, and invoice events. The recurring USD prices are $5.99/month and $13.90/year. Enable Stripe Customer Portal and validate billing in test mode before opening checkout to users.
 
-Run `python -m unittest discover -s tests -v` for isolated tests. To exercise PostgreSQL, apply the database repository migrations to a **disposable** test database and set `DEVGUARD_TEST_DATABASE_URL` to that database before running the suite. Integration tests create and retain test accounts in that database.
+Reputation checks remain visibly unavailable without a configured provider. Local phishing heuristics can find suspicious indicators; a low-risk or unmatched result does not certify a URL as safe. Project checks inspect source and supplied coverage reports without executing uploaded code. The application does not currently implement email verification, password recovery, or MFA; use an identity provider or add a verified recovery flow before treating it as a general customer account platform.
+
+## Validation and dependency updates
+
+Run `python -m unittest discover -s tests -v` for isolated tests. The suite covers authentication and session revocation, CSRF checks, owner isolation, quotas, worker payload cleanup, URL and archive restrictions, and scanner/report behavior. To exercise PostgreSQL, apply the database repository migrations to a **disposable** test database and set `DEVGUARD_TEST_DATABASE_URL` to that database before running the suite. Integration tests create and retain test accounts in that database. Never point that variable at production.
+
+`requirements.in` declares supported dependency ranges. `requirements.txt` locks every runtime package and its distribution hashes for Python 3.12. Install with `--require-hashes` to reproduce the checked environment. To update the lock, review the package changes and run:
+
+```sh
+uv pip compile requirements.in --python-version 3.12 --generate-hashes --output-file requirements.txt
+python -m pip install --require-hashes -r requirements.txt
+python -m pip check
+python -m unittest discover -s tests -v
+python -m pip_audit -r requirements.txt --strict
+```
+
+Install `pip-audit` in the development environment before the last command. CI checks the locked dependencies, runs the tests, and audits known advisories on every push, pull request, and weekly schedule. A clean audit only means no matching known dependency advisories were reported at the time of that check.

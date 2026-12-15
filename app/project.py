@@ -1,10 +1,12 @@
 import ast
 import hashlib
+import io
 import json
 import re
 import sys
 import tempfile
 import time
+import tokenize
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,7 +21,7 @@ else:
 
 from .archive import ScanError, extract_archive
 from .config import MAX_ARCHIVE
-from .packages import dependency_metadata
+from .packages import NPM_NAME, PYPI_NAME, dependency_metadata, fetch_json
 from .website import finding
 
 LANGUAGES = {
@@ -39,9 +41,14 @@ FRAMEWORKS = {
     "fastapi": "FastAPI", "django": "Django", "flask": "Flask", "streamlit": "Streamlit", "svelte": "Svelte",
 }
 EXACT_VERSION = re.compile(r"^[0-9][0-9a-zA-Z_.+-]{0,69}$")
+NPM_EXACT_VERSION = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 SECRET = re.compile(r"""(?ix)\b(?:api[_-]?key|client[_-]?secret|password|access[_-]?token|private[_-]?key)\b["']?\s*[:=]\s*["']([^"'\s]{8,})["']""")
+ENV_ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+)")
+SECRET_VARIABLE = re.compile(r"(?:^|_)(?:API_KEY|CLIENT_SECRET|PASSWORD|PASSWD|ACCESS_TOKEN|PRIVATE_KEY|SECRET_KEY|JWT_SECRET|AUTH_TOKEN|SECRET|TOKEN)(?:$|_)", re.I)
+PRIVATE_KEY = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----")
+SOURCE_REFERENCE = re.compile(r"[a-z][a-z0-9+.-]*://|(?:^|\s)(?:git|file|link|workspace):|\S+@\S+:", re.I)
 PLACEHOLDER = re.compile(r"example|dummy|replace|placeholder|changeme|your[_-]|test[_-]|fake|^\$|^<|^\*|token-here", re.I)
 TODO = re.compile(r"^\s*(?:#|//|/\*|\*)\s*(TODO|FIXME)\b", re.I)
 NAMING = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -51,6 +58,28 @@ MAX_TEXT_TOTAL = 20 * 1024 * 1024
 MAX_DUPLICATE_SIGNATURES = 30_000
 MAX_DEPENDENCIES = 2000
 MAX_LOOKUPS = 100
+MAX_FINDINGS_PER_SEVERITY = 300
+MAX_PYTHON_TOKENS = 40_000
+ANALYSIS_SECONDS = 30
+
+
+class BoundedFindings(list):
+    """Count every observation while retaining a bounded sample of each severity."""
+
+    def __init__(self):
+        super().__init__()
+        self.counts = Counter()
+
+    def append(self, item):
+        severity = item["severity"]
+        self.counts[severity] += 1
+        if self.counts[severity] <= MAX_FINDINGS_PER_SEVERITY:
+            super().append({key: value[:1200] if isinstance(value, str) else value for key, value in item.items()})
+
+
+def check_analysis_deadline(deadline):
+    if time.monotonic() > deadline:
+        raise ScanError("The project exceeded the static analysis time limit. Submit a smaller source archive.")
 
 
 def github_reference(raw):
@@ -72,13 +101,15 @@ def github_archive(url):
     download_url = f"https://codeload.github.com/{owner}/{repo}/zip/HEAD"
     deadline = time.monotonic() + 22
     try:
-        with httpx.stream("GET", download_url, follow_redirects=False, timeout=12, headers={"Accept-Encoding": "identity"}) as response:
+        with httpx.stream("GET", download_url, follow_redirects=False, trust_env=False, timeout=12, headers={"Accept-Encoding": "identity"}) as response:
             response.raise_for_status()
+            if response.headers.get("Content-Encoding", "identity").lower().strip() not in {"", "identity"}:
+                raise ScanError("GitHub returned an unsupported content encoding.")
             size = response.headers.get("Content-Length")
             if size and size.isdecimal() and int(size) > MAX_ARCHIVE:
                 raise ScanError("The GitHub archive exceeds 15 MiB.")
             data = bytearray()
-            for chunk in response.iter_bytes():
+            for chunk in response.iter_raw(chunk_size=65536):
                 if time.monotonic() > deadline or len(data) + len(chunk) > MAX_ARCHIVE:
                     raise ScanError("The GitHub archive exceeded the download time or size limit.")
                 data.extend(chunk)
@@ -101,12 +132,22 @@ def parse_document(text, loader, file, findings):
 def version_record(name, version, ecosystem, kind, path, dependencies):
     if not isinstance(name, str) or not isinstance(version, str) or len(name) > 214 or len(version) > 120:
         return
+    patterns = {
+        "npm": NPM_NAME, "PyPI": PYPI_NAME, "crates.io": re.compile(r"[a-zA-Z0-9_-]{1,64}"),
+        "Go": re.compile(r"[a-zA-Z0-9._~-]+[./][a-zA-Z0-9._/~-]+"),
+    }
+    if ecosystem not in patterns or not patterns[ecosystem].fullmatch(name):
+        return
     version = version.strip()
-    key = (ecosystem, name.lower().replace("_", "-") if ecosystem == "PyPI" else name, version, kind)
+    # Dependency source URLs may contain repository passwords or signed query tokens.
+    # Keep neither the URL nor local paths in saved reports or third-party queries.
+    if SOURCE_REFERENCE.search(version) or version.startswith(("./", "../", "/", "~", "\\")) or re.match(r"^[a-zA-Z]:[\\/]", version) or any(ord(char) < 32 for char in version):
+        version = "[source reference withheld]"
+    key = (ecosystem, re.sub(r"[-_.]+", "-", name).lower() if ecosystem == "PyPI" else name, version, kind)
     if len(dependencies) < MAX_DEPENDENCIES:
         dependencies.setdefault(key, {
             "name": key[1], "version": version, "ecosystem": ecosystem, "kind": kind, "manifest": path,
-            "exact": bool(EXACT_VERSION.fullmatch(version)),
+            "exact": bool((NPM_EXACT_VERSION if ecosystem == "npm" else EXACT_VERSION).fullmatch(version)),
         })
 
 
@@ -122,7 +163,10 @@ def npm_dependencies(data, name, path, dependencies):
     packages = data.get("packages")
     if isinstance(packages, dict):
         root = packages.get("", {})
-        direct = {dep for section in sections for dep in (root.get(section) or {})} if isinstance(root, dict) else set()
+        direct = {
+            dep for section in sections
+            for dep in (root[section] if isinstance(root.get(section), dict) else {})
+        } if isinstance(root, dict) else set()
         for location, entry in packages.items():
             if not isinstance(entry, dict) or "node_modules/" not in location:
                 continue
@@ -166,8 +210,12 @@ class FunctionMetrics(ast.NodeVisitor):
 
 def python_findings(text, path, findings):
     try:
+        for count, _ in enumerate(tokenize.generate_tokens(io.StringIO(text).readline), 1):
+            if count > MAX_PYTHON_TOKENS:
+                findings.append(finding("Code quality", "info", "Python parsing limit reached", "Function-level checks were skipped for this file.", "Review the file with the project’s own linter.", path))
+                return
         tree = ast.parse(text)
-    except (SyntaxError, RecursionError, ValueError) as exc:
+    except (SyntaxError, RecursionError, ValueError, tokenize.TokenError) as exc:
         findings.append(finding("Functional", "medium", "Python syntax could not be parsed", f"Line {getattr(exc, 'lineno', None) or 'unknown'}", "Check syntax against the supported Python version.", path))
         return
     rules = {
@@ -231,23 +279,32 @@ def osv_results(dependencies):
         return {"status": "no_exact_versions", "checked": 0, "eligible": 0, "advisories": []}
     body = {"queries": [{"package": {"ecosystem": ecosystem, "name": name}, "version": version} for ecosystem, name, version in selected]}
     try:
-        response = httpx.post("https://api.osv.dev/v1/querybatch", json=body, timeout=6, follow_redirects=False)
-        response.raise_for_status()
-        result = response.json()["results"]
-        if len(result) != len(selected):
+        result = fetch_json("POST", "https://api.osv.dev/v1/querybatch", json=body)["results"]
+        if not isinstance(result, list) or len(result) != len(selected):
             raise ValueError
-        advisories = [{
-            "ecosystem": ecosystem, "name": name, "version": version,
-            "id": item["id"], "modified": item.get("modified"),
-        } for (ecosystem, name, version), row in zip(selected, result) for item in row.get("vulns", []) if re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", item["id"])]
         incomplete = len(candidates) > len(selected) or any(row.get("next_page_token") for row in result)
-        return {"status": "partial" if incomplete else "checked", "checked": len(selected), "eligible": len(candidates), "queried_at": stamp, "advisories": advisories[:500]}
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        advisories = []
+        for (ecosystem, name, version), row in zip(selected, result):
+            for item in row.get("vulns", []):
+                advisory_id = item.get("id")
+                if not isinstance(advisory_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", advisory_id):
+                    raise ValueError
+                if len(advisories) >= 500:
+                    incomplete = True
+                    break
+                modified = item.get("modified")
+                advisories.append({
+                    "ecosystem": ecosystem, "name": name, "version": version, "id": advisory_id,
+                    "modified": modified[:40] if isinstance(modified, str) else None,
+                })
+        return {"status": "partial" if incomplete else "checked", "checked": len(selected), "eligible": len(candidates), "queried_at": stamp, "advisories": advisories}
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return {"status": "unavailable", "checked": 0, "eligible": len(candidates), "attempted_at": stamp, "advisories": []}
 
 
 def analyze_directory(root):
-    findings = []
+    findings = BoundedFindings()
+    deadline = time.monotonic() + ANALYSIS_SECONDS
     languages, manifests, dependencies = Counter(), [], {}
     tests, scripts, contracts, coverage, licenses = [], {}, [], [], []
     chunks = defaultdict(list)
@@ -255,6 +312,7 @@ def analyze_directory(root):
     skipped = 0
     text_budget = MAX_TEXT_TOTAL
     for file in paths:
+        check_analysis_deadline(deadline)
         path = file.relative_to(root).as_posix()
         suffix = file.suffix
         if suffix in LANGUAGES:
@@ -265,7 +323,7 @@ def analyze_directory(root):
             tests.append(path)
         if file.name.upper().startswith(("LICENSE", "COPYING")):
             licenses.append(path)
-        if suffix not in LANGUAGES and file.name not in MANIFESTS and not (suffix in {".json", ".yml", ".yaml", ".ini", ".toml", ".cfg", ".xml", ".env"} or file.name.startswith(".env")):
+        if suffix not in LANGUAGES and file.name not in MANIFESTS and not (suffix in {".json", ".yml", ".yaml", ".ini", ".toml", ".cfg", ".xml", ".env", ".pem", ".key"} or file.name.startswith(".env")):
             continue
         size = file.stat().st_size
         if size > MAX_TEXT_FILE or size > text_budget:
@@ -349,11 +407,15 @@ def analyze_directory(root):
         content = []
         task_count = 0
         for line_number, line in enumerate(lines, 1):
+            if line_number % 256 == 0:
+                check_analysis_deadline(deadline)
             marker = TODO.match(line)
             if marker:
                 task_count += 1
             match = SECRET.search(line)
-            if match and not PLACEHOLDER.search(match[1]):
+            env = ENV_ASSIGNMENT.match(line) if file.name.startswith(".env") or suffix == ".env" else None
+            env_secret = bool(env and SECRET_VARIABLE.search(env[1]) and len(env[2].strip("\"' ")) >= 8 and not PLACEHOLDER.search(env[2]))
+            if (match and not PLACEHOLDER.search(match[1])) or env_secret or PRIVATE_KEY.search(line):
                 findings.append(finding("Security", "high", "Possible hardcoded credential", "A credential-like literal was found. Its value is withheld.", "Confirm whether it is active and rotate or move it to managed secrets.", f"{path}:{line_number}"))
             if suffix in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"} and re.search(r"\.innerHTML\s*=|\bdangerouslySetInnerHTML\s*=|\beval\s*\(", line):
                 findings.append(finding("Security", "medium", "Dynamic DOM or code sink", "A potentially sensitive sink appears in the source. Input provenance has not been evaluated.", "Review whether user-controlled input can reach the sink.", f"{path}:{line_number}"))
@@ -372,18 +434,20 @@ def analyze_directory(root):
     for matches in duplicates[:30]:
         findings.append(finding("Technical debt", "low", "Repeated eight-line block", "; ".join(matches[1:]), "Review whether the repeated blocks can share an implementation.", matches[0]))
     items = list(dependencies.values())
+    check_analysis_deadline(deadline)
     intel = osv_results(items)
     registry = dependency_metadata(items)
     for match in intel["advisories"]:
         findings.append(finding("Dependencies", "high", "Published advisory matches an exact version", f"{match['id']} · {match['ecosystem']} {match['name']} {match['version']}", "Review the advisory and upgrade to an unaffected release."))
     severity_order = {"high": 0, "medium": 1, "low": 2, "info": 3}
-    counts = Counter(item["severity"] for item in findings)
+    counts = findings.counts
+    total_findings = sum(counts.values())
     score = max(0, 100 - 12 * counts["high"] - 5 * counts["medium"] - 2 * counts["low"])
     return {
         "score": score if languages or manifests else None,
         "score_method": "Start at 100 and subtract 12 per high, 5 per medium, and 2 per low finding. Floor at 0. Informational findings do not affect the score.",
         "findings": sorted(findings, key=lambda item: severity_order[item["severity"]])[:300],
-        "severity_counts": dict(counts), "findings_total": len(findings), "files": len(paths), "languages": dict(languages),
+        "severity_counts": dict(counts), "findings_total": total_findings, "files": len(paths), "languages": dict(languages),
         "frameworks": sorted({FRAMEWORKS[item["name"]] for item in items if item["name"] in FRAMEWORKS}),
         "manifests": manifests[:120], "tree": [path.relative_to(root).as_posix() for path in paths[:80]],
         "dependencies": items[:500], "dependency_count": len(items), "dependency_intelligence": intel, "registry_metadata": registry,
@@ -395,6 +459,8 @@ def analyze_directory(root):
             "The inventory supports modern npm lockfiles, npm declarations, pip and PEP 621 declarations, uv, Poetry, Cargo lockfiles, and Go modules. OSV checks exact versions.",
             "The npm and PyPI registries are queried for up to 16 packages. The license displayed is the latest release’s metadata and may differ from the installed version.",
             "Source parsing is limited to 1 MiB per file and 20 MiB per assessment. Duplication is sampled in groups of eight normalized source lines.",
+            "Python AST checks are skipped above 40,000 tokens per file. The report retains at most 300 findings; totals include additional observations.",
+            "Dependency source URLs are withheld from reports. Dependency names and exact versions are sent to OSV; package names are sent to npm or PyPI for metadata.",
         ],
     }
 
