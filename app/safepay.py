@@ -128,7 +128,7 @@ def validate_plan(term):
     if not plan_id:
         raise HTTPException(503, "This payment plan is not available yet.")
     provider_id(plan_id, "plan")
-    data = api_request("GET", f"/client/plans/v1/{plan_id}")
+    data = api_request("GET", f"/client/plans/v1/{plan_id}/")
     plan = data.get("plan") if isinstance(data, dict) else None
     amount, interval = PLANS[term]
     if not isinstance(plan, dict):

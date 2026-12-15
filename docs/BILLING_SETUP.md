@@ -46,7 +46,7 @@ Create separate sandbox and production plans in the corresponding Safepay mercha
 | `trial_period_days` | `0` | `0` |
 | `number_of_billing_cycles` | `0`, indefinite | `0`, indefinite |
 
-These settings preserve the advertised prices and billing periods. A different currency, trial, limited cycle count, or amount requires a deliberate product change before checkout is enabled. The documented plan lookup is `GET /client/plans/v1/{plan_id}` with a `data.plan` response. [Official Plan API implementation](https://github.com/getsafepay/sfpy-php/blob/main/lib/Service/PlanService.php) · [Official API reference](https://apidocs.getsafepay.com/)
+These settings preserve the advertised prices and billing periods. A different currency, trial, limited cycle count, or amount requires a deliberate product change before checkout is enabled. The documented plan lookup is `GET /client/plans/v1/{plan_id}/` with a `data.plan` response. Preserve the trailing slash shown by the API collection's **Find Plan** request. [Official API collection (Find Plan)](https://apidocs.getsafepay.com/api/collections/3342320/2s9YJaXPJe?environment=3342320-b9353cb3-1d0c-4396-b46a-3e34f03b485f&segregateAuth=true&versionTag=latest) · [Official API reference](https://apidocs.getsafepay.com/)
 
 ## 4. Configure the deployment securely
 

@@ -29,6 +29,7 @@ from app.main import requests_by_route
 FIXTURES = json.loads((Path(__file__).parent / "fixtures/safepay_v2.json").read_text())["fixtures"]
 SECRET = "test-only-safepay-hmac-secret"
 PLAN_IDS = {"monthly": "plan_monthlyfixture", "yearly": "plan_yearlyfixture"}
+PLAN_PATH = FIXTURES["plan_retrieve"]["path"]
 
 
 class SafepayBillingTests(unittest.TestCase):
@@ -65,8 +66,10 @@ class SafepayBillingTests(unittest.TestCase):
             return user.id, issue_token(user)
 
     def provider_response(self, method, url, **kwargs):
-        if method == "GET" and "/client/plans/v1/" in url:
-            term = next(term for term, identifier in PLAN_IDS.items() if url.endswith(identifier))
+        parts = urlsplit(url)
+        term = next((term for term, identifier in PLAN_IDS.items()
+                     if parts.path == PLAN_PATH.format(plan_id=identifier)), None)
+        if method == FIXTURES["plan_retrieve"]["method"] and term and not parts.query and not parts.fragment:
             response = copy.deepcopy(FIXTURES["plan_retrieve"]["payload"])
             plan = response["data"]["plan"]
             plan.update(token=PLAN_IDS[term], amount=str(safepay.PLANS[term][0]), currency="USD", interval=safepay.PLANS[term][1])
@@ -174,8 +177,15 @@ class SafepayBillingTests(unittest.TestCase):
         self.assertFalse(result["verified"])
         self.assertEqual(result["user"]["subscription_tier"], "free")
 
+    def test_plan_lookup_uses_documented_path_and_merchant_authentication(self):
+        self.checkout()
+        request = self.provider.call_args_list[0]
+        expected_path = PLAN_PATH.format(plan_id=PLAN_IDS["monthly"])
+        self.assertEqual(request.args, ("GET", "https://sandbox.api.getsafepay.com" + expected_path))
+        self.assertEqual(request.kwargs["headers"], {"X-SFPY-MERCHANT-SECRET": "test-only-merchant-secret"})
+
     def test_bad_provider_plan_is_blocked_before_checkout_token(self):
-        base = self.provider_response("GET", "https://example.test/client/plans/v1/" + PLAN_IDS["monthly"])
+        base = self.provider_response("GET", "https://example.test" + PLAN_PATH.format(plan_id=PLAN_IDS["monthly"]))
         for change in ({"amount": "1"}, {"currency": "PKR"}, {"interval": "YEAR"}, {"interval_count": 2},
                        {"active": False}, {"archived": True}, {"trial_period_days": 7}, {"number_of_billing_cycles": 2},
                        {"type": "ONE_TIME"}, {"token": "plan_wrong"}):
@@ -238,7 +248,7 @@ class SafepayBillingTests(unittest.TestCase):
 
     def test_plan_diagnostics_identify_field_types_without_provider_values_or_ids(self):
         private = "private-plan-value-do-not-log"
-        response = self.provider_response("GET", "https://example.test/client/plans/v1/" + PLAN_IDS["monthly"])
+        response = self.provider_response("GET", "https://example.test" + PLAN_PATH.format(plan_id=PLAN_IDS["monthly"]))
         plan = response["data"]["plan"]
         plan.update(token="plan_" + private, amount=599, currency=private)
         plan.pop("trial_period_days")
@@ -260,7 +270,7 @@ class SafepayBillingTests(unittest.TestCase):
 
     def test_plan_shape_and_money_diagnostics_remain_fail_closed(self):
         private = "private-plan-shape-do-not-log"
-        base = self.provider_response("GET", "https://example.test/client/plans/v1/" + PLAN_IDS["monthly"])
+        base = self.provider_response("GET", "https://example.test" + PLAN_PATH.format(plan_id=PLAN_IDS["monthly"]))
         cases = [({"data": private}, "field=data actual_type=string"),
                  ({"data": {"unexpected": private}}, "field=data.plan actual_type=missing")]
         malformed_money = copy.deepcopy(base)
