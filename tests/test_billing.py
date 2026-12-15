@@ -15,6 +15,8 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+import httpx
+
 from test_app import app, engine
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -187,6 +189,95 @@ class SafepayBillingTests(unittest.TestCase):
                 self.assertEqual(rejected.status_code, 503, rejected.text)
                 self.assertEqual(self.provider.call_count, 1)
                 self.assertEqual(self.provider.call_args.args[0], "GET")
+
+    def test_http_diagnostics_report_status_without_private_provider_details(self):
+        private = "private-provider-detail-do-not-log"
+        request = httpx.Request("GET", f"https://example.test/{private}?auth_token={private}",
+                                headers={"X-SFPY-MERCHANT-SECRET": private})
+        response = httpx.Response(401, request=request, json={"errors": [private], "email": private})
+        self.provider.side_effect = httpx.HTTPStatusError(private, request=request, response=response)
+        with self.assertLogs(safepay.logger, level="WARNING") as captured:
+            rejected = self.client.post("/api/v1/billing/checkout?term=monthly", headers=self.origin)
+        self.assertEqual(rejected.status_code, 502)
+        self.assertEqual(rejected.json()["detail"], "The payment service is temporarily unavailable.")
+        output = "\n".join(captured.output)
+        for expected in ("operation=plan_lookup", "reason=http_status", "http_status=401", "exception=HTTPStatusError"):
+            self.assertIn(expected, output)
+        self.assertNotIn(private, output + rejected.text)
+        self.assertTrue(all(record.exc_info is None and record.exc_text is None for record in captured.records))
+
+    def test_response_failure_diagnostics_use_only_fixed_reason_codes(self):
+        private = "private-provider-payload-do-not-log"
+        failures = [
+            (httpx.ConnectTimeout(private), "transport_error"),
+            (ValueError("Compressed provider responses are unsupported."), "unsupported_content_encoding"),
+            (ValueError("Provider response exceeds the size limit."), "response_too_large"),
+            (ValueError("Provider response exceeded the scan limits."), "response_budget_exceeded"),
+            (ValueError(private), "invalid_response"),
+            (json.JSONDecodeError(private, private, 0), "invalid_json"),
+        ]
+        for error, reason in failures:
+            with self.subTest(reason=reason):
+                self.provider.side_effect = error
+                with self.assertLogs(safepay.logger, level="WARNING") as captured:
+                    rejected = self.client.post("/api/v1/billing/checkout?term=monthly", headers=self.origin)
+                self.assertEqual(rejected.status_code, 502)
+                self.assertIn(f"reason={reason}", "\n".join(captured.output))
+                self.assertNotIn(private, "\n".join(captured.output) + rejected.text)
+        self.provider.side_effect = None
+        for response, reason in (([private], "response_not_object"), ({"unexpected": private}, "response_data_missing"),
+                                 ({"data": {}, "status": private}, "response_status_not_object"),
+                                 ({"data": {}, "status": {"errors": [private]}}, "provider_errors")):
+            with self.subTest(reason=reason):
+                self.provider.return_value = response
+                with self.assertLogs(safepay.logger, level="WARNING") as captured:
+                    rejected = self.client.post("/api/v1/billing/checkout?term=monthly", headers=self.origin)
+                self.assertEqual(rejected.status_code, 502)
+                self.assertIn(f"reason={reason}", "\n".join(captured.output))
+                self.assertNotIn(private, "\n".join(captured.output) + rejected.text)
+
+    def test_plan_diagnostics_identify_field_types_without_provider_values_or_ids(self):
+        private = "private-plan-value-do-not-log"
+        response = self.provider_response("GET", "https://example.test/client/plans/v1/" + PLAN_IDS["monthly"])
+        plan = response["data"]["plan"]
+        plan.update(token="plan_" + private, amount=599, currency=private)
+        plan.pop("trial_period_days")
+        self.provider.side_effect = None
+        self.provider.return_value = response
+        with self.assertLogs(safepay.logger, level="WARNING") as captured:
+            rejected = self.client.post("/api/v1/billing/checkout?term=monthly", headers=self.origin)
+        self.assertEqual(rejected.status_code, 503)
+        self.assertEqual(rejected.json()["detail"], "This payment plan is not available yet.")
+        output = "\n".join(captured.output)
+        self.assertIn("reason=plan_field_mismatch", output)
+        fields = {item["field"]: item for item in json.loads(captured.records[0].getMessage().split(" fields=", 1)[1])}
+        self.assertEqual(fields["amount"], {"field": "amount", "actual_type": "integer", "expected_type": "string", "expected": "599"})
+        self.assertEqual(fields["trial_period_days"]["actual_type"], "missing")
+        self.assertEqual(fields["currency"]["expected"], "USD")
+        self.assertEqual(fields["token"]["expected"], "configured_plan_id")
+        for hidden in (private, PLAN_IDS["monthly"], "test-only-merchant-secret", SECRET):
+            self.assertNotIn(hidden, output + rejected.text)
+
+    def test_plan_shape_and_money_diagnostics_remain_fail_closed(self):
+        private = "private-plan-shape-do-not-log"
+        base = self.provider_response("GET", "https://example.test/client/plans/v1/" + PLAN_IDS["monthly"])
+        cases = [({"data": private}, "field=data actual_type=string"),
+                 ({"data": {"unexpected": private}}, "field=data.plan actual_type=missing")]
+        malformed_money = copy.deepcopy(base)
+        malformed_money["data"]["plan"]["price_money"] = private
+        cases.append((malformed_money, "field=price_money actual_type=string"))
+        wrong_amount = copy.deepcopy(base)
+        wrong_amount["data"]["plan"]["price_money"]["amount"] = 599
+        cases.append((wrong_amount, '"field": "price_money.amount"'))
+        self.provider.side_effect = None
+        for response, expected in cases:
+            with self.subTest(expected=expected):
+                self.provider.return_value = response
+                with self.assertLogs(safepay.logger, level="WARNING") as captured:
+                    rejected = self.client.post("/api/v1/billing/checkout?term=monthly", headers=self.origin)
+                self.assertEqual(rejected.status_code, 503)
+                self.assertIn(expected, "\n".join(captured.output))
+                self.assertNotIn(private, "\n".join(captured.output) + rejected.text)
 
     def test_signature_covers_raw_body_type_and_whitespace(self):
         reference, _ = self.checkout()

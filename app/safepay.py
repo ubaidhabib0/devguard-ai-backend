@@ -6,6 +6,7 @@ docs/BILLING_SETUP.md. No payment credentials or raw webhook bodies are stored.
 import hashlib
 import hmac
 import json
+import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -46,6 +47,24 @@ TERMINAL = {"cancelled", "ended"}
 STATE_ORDER = {"pending": 0, "active": 1, "payment_failed": 2, "unpaid": 3, "paused": 4, "ended": 5, "cancelled": 6}
 _plan_cache = {}
 _plan_cache_lock = Lock()
+logger = logging.getLogger(__name__)
+_MISSING = object()
+
+
+def diagnostic_type(value):
+    if value is _MISSING:
+        return "missing"
+    return {dict: "object", list: "array", str: "string", bool: "boolean", int: "integer",
+            float: "number", type(None): "null"}.get(type(value), "other")
+
+
+def plan_mismatches(actual, expected, prefix=""):
+    # Log only fixed field names/types and expected public plan values, never provider values or IDs.
+    return [{"field": prefix + field, "actual_type": diagnostic_type(actual.get(field, _MISSING)),
+             "expected_type": diagnostic_type(value),
+             "expected": "configured_plan_id" if field == "token" else value}
+            for field, value in expected.items()
+            if type(actual.get(field, _MISSING)) is not type(value) or actual.get(field) != value]
 
 
 def configured():
@@ -70,16 +89,38 @@ def provider_id(value, prefix):
 
 def api_request(method, path):
     require_configured()
+    operation = ("plan_lookup" if method == "GET" and path.startswith("/client/plans/v1/") else
+                 "checkout_token" if path == "/client/passport/v1/token" else
+                 "subscription_cancel" if path.startswith("/client/subscriptions/v1/") and path.endswith("/cancel") else
+                 "provider_request")
     try:
         response = fetch_json(method, HOSTS[SAFEPAY_ENV][0] + path, timeout=6, max_bytes=128 * 1024,
                               headers={"X-SFPY-MERCHANT-SECRET": SAFEPAY_SECRET_KEY},
                               **({"json": {}} if method == "POST" else {}))
-        if not isinstance(response, dict) or "data" not in response or (response.get("status") or {}).get("errors"):
-            raise ValueError("Invalid provider response")
-        return response["data"]
     except (httpx.HTTPError, ValueError, TypeError, AttributeError, RecursionError) as exc:
-        # Provider error bodies can contain account details; never return them to the browser.
+        reason = "transport_error" if isinstance(exc, httpx.HTTPError) else "response_processing_error"
+        http_status = None
+        if isinstance(exc, httpx.HTTPStatusError):
+            reason, http_status = "http_status", exc.response.status_code
+        elif isinstance(exc, json.JSONDecodeError):
+            reason = "invalid_json"
+        elif isinstance(exc, ValueError):
+            # These are fixed messages owned by fetch_json; all other text stays private.
+            reason = {"Compressed provider responses are unsupported.": "unsupported_content_encoding",
+                      "Provider response exceeds the size limit.": "response_too_large",
+                      "Provider response exceeded the scan limits.": "response_budget_exceeded"}.get(str(exc), "invalid_response")
+        logger.warning("safepay_diagnostic operation=%s reason=%s http_status=%s exception=%s",
+                       operation, reason, http_status, type(exc).__name__)
+        # No exception text/traceback, URL, headers, or provider response bodies enter these logs.
         raise HTTPException(502, "The payment service is temporarily unavailable.") from exc
+    reason = ("response_not_object" if not isinstance(response, dict) else
+              "response_data_missing" if "data" not in response else
+              "response_status_not_object" if not isinstance(response.get("status") or {}, dict) else
+              "provider_errors" if (response.get("status") or {}).get("errors") else None)
+    if reason:
+        logger.warning("safepay_diagnostic operation=%s reason=%s", operation, reason)
+        raise HTTPException(502, "The payment service is temporarily unavailable.")
+    return response["data"]
 
 
 def validate_plan(term):
@@ -90,17 +131,27 @@ def validate_plan(term):
     data = api_request("GET", f"/client/plans/v1/{plan_id}")
     plan = data.get("plan") if isinstance(data, dict) else None
     amount, interval = PLANS[term]
-    if not isinstance(plan, dict) or not (
-        plan.get("token") == plan_id and plan.get("active") is True and plan.get("archived") is False
-        and plan.get("amount") == str(amount) and plan.get("currency") == "USD"
-        and plan.get("interval") == interval and type(plan.get("interval_count")) is int and plan["interval_count"] == 1
-        and plan.get("type") == "RECURRING" and type(plan.get("trial_period_days")) is int and plan["trial_period_days"] == 0
-        and type(plan.get("number_of_billing_cycles")) is int and plan["number_of_billing_cycles"] == 0
-    ):
+    if not isinstance(plan, dict):
+        logger.warning("safepay_diagnostic operation=plan_lookup reason=plan_shape field=%s actual_type=%s expected_type=object",
+                       "data.plan" if isinstance(data, dict) else "data",
+                       diagnostic_type(data.get("plan", _MISSING) if isinstance(data, dict) else data))
+        raise HTTPException(503, "This payment plan is not available yet.")
+    mismatches = plan_mismatches(plan, {"token": plan_id, "active": True, "archived": False,
+                                      "amount": str(amount), "currency": "USD", "interval": interval,
+                                      "interval_count": 1, "type": "RECURRING", "trial_period_days": 0,
+                                      "number_of_billing_cycles": 0})
+    if mismatches:
+        logger.warning("safepay_diagnostic operation=plan_lookup reason=plan_field_mismatch fields=%s", json.dumps(mismatches, sort_keys=True))
         raise HTTPException(503, "This payment plan is not available yet.")
     money = plan.get("price_money")
-    if money is not None and (not isinstance(money, dict) or money.get("amount") != str(amount) or money.get("currency") != "USD"):
-        raise HTTPException(503, "This payment plan is not available yet.")
+    if money is not None:
+        if not isinstance(money, dict):
+            logger.warning("safepay_diagnostic operation=plan_lookup reason=plan_shape field=price_money actual_type=%s expected_type=object", diagnostic_type(money))
+            raise HTTPException(503, "This payment plan is not available yet.")
+        mismatches = plan_mismatches(money, {"amount": str(amount), "currency": "USD"}, "price_money.")
+        if mismatches:
+            logger.warning("safepay_diagnostic operation=plan_lookup reason=plan_field_mismatch fields=%s", json.dumps(mismatches, sort_keys=True))
+            raise HTTPException(503, "This payment plan is not available yet.")
     return plan
 
 
