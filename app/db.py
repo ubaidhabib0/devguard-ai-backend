@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, create_engine, event
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, UniqueConstraint, create_engine, event, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -73,6 +73,65 @@ class Assessment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BillingSubscription(Base):
+    __tablename__ = "billing_subscriptions"
+    __table_args__ = (
+        CheckConstraint("length(provider) > 0 AND length(environment) > 0", name="ck_billing_subscription_provider"),
+        CheckConstraint("term IN ('monthly', 'yearly')", name="ck_billing_subscription_term"),
+        CheckConstraint("unit_amount > 0", name="ck_billing_subscription_amount"),
+        CheckConstraint("currency IN ('USD', 'PKR')", name="ck_billing_subscription_currency"),
+        CheckConstraint("status IN ('pending', 'active', 'payment_failed', 'cancelled', 'paused', 'unpaid', 'ended')", name="ck_billing_subscription_status"),
+        CheckConstraint("last_event_created_ns >= 0", name="ck_billing_subscription_event_time"),
+        UniqueConstraint("provider", "environment", "provider_subscription_id", name="uq_billing_subscription_provider_id"),
+        Index("ix_billing_subscription_user_created", "user_id", "created_at"),
+    )
+
+    # The opaque ID is persisted before redirect and is the provider's merchant reference.
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    provider: Mapped[str] = mapped_column(String(16))
+    environment: Mapped[str] = mapped_column(String(16))
+    provider_subscription_id: Mapped[str | None] = mapped_column(String(128))
+    plan_id: Mapped[str] = mapped_column(String(128))
+    term: Mapped[str] = mapped_column(String(10))
+    unit_amount: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(3))
+    status: Mapped[str] = mapped_column(String(24), default="pending", server_default="pending")
+    paid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_event_created_ns: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    last_event_id: Mapped[str | None] = mapped_column(String(128))
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, server_default=func.now(), onupdate=utc_now)
+
+
+class BillingEvent(Base):
+    __tablename__ = "billing_events"
+    __table_args__ = (
+        CheckConstraint("length(provider) > 0 AND length(environment) > 0", name="ck_billing_event_provider"),
+        CheckConstraint("event_created_ns >= 0", name="ck_billing_event_time"),
+        CheckConstraint("length(payload_sha256) = 64", name="ck_billing_event_digest"),
+        CheckConstraint("(period_start IS NULL AND period_end IS NULL) OR (period_start IS NOT NULL AND period_end IS NOT NULL AND period_end > period_start)", name="ck_billing_event_period"),
+        UniqueConstraint("provider", "environment", "event_id", name="uq_billing_event_provider_id"),
+        UniqueConstraint("provider", "environment", "transaction_id", name="uq_billing_event_transaction_id"),
+        Index("ix_billing_event_subscription_created", "subscription_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    provider: Mapped[str] = mapped_column(String(16))
+    environment: Mapped[str] = mapped_column(String(16))
+    event_id: Mapped[str] = mapped_column(String(128))
+    event_type: Mapped[str] = mapped_column(String(64))
+    subscription_id: Mapped[str] = mapped_column(ForeignKey("billing_subscriptions.id", ondelete="CASCADE"))
+    # Only successful-payment events claim a transaction ID; a failed attempt may later succeed.
+    transaction_id: Mapped[str | None] = mapped_column(String(128))
+    event_created_ns: Mapped[int] = mapped_column(BigInteger)
+    payload_sha256: Mapped[str] = mapped_column(String(64))
+    period_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, server_default=func.now())
 
 
 connection_options = {}

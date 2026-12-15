@@ -26,3 +26,16 @@ STRIPE_PRICES = {
     term: os.environ.get(f"STRIPE_PRICE_{term.upper()}", "")
     for term in ("monthly", "yearly")
 }
+BILLING_PROVIDER = os.environ.get("BILLING_PROVIDER", "unconfigured").strip().lower()
+SAFEPAY_ENV = os.environ.get("SAFEPAY_ENV", "").strip().lower()
+if BILLING_PROVIDER not in {"unconfigured", "stripe", "safepay"}:
+    raise RuntimeError("BILLING_PROVIDER must be unconfigured, stripe or safepay.")
+if SAFEPAY_ENV not in {"", "sandbox", "production"}:
+    raise RuntimeError("SAFEPAY_ENV must be sandbox or production.")
+SAFEPAY_SECRET_KEY = os.environ.get("SAFEPAY_SECRET_KEY", "")
+SAFEPAY_WEBHOOK_SECRET = os.environ.get("SAFEPAY_WEBHOOK_SECRET", "")
+SAFEPAY_LIVE_ENABLED = os.environ.get("SAFEPAY_LIVE_ENABLED", "false").strip().lower() == "true"
+SAFEPAY_PLANS = {
+    term: os.environ.get(f"SAFEPAY_PLAN_{term.upper()}", "")
+    for term in ("monthly", "yearly")
+}

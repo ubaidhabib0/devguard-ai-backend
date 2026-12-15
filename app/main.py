@@ -41,7 +41,7 @@ async def lifespan(_):
     await task
 
 
-app = FastAPI(title="DevGuard AI", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="DevGuard AI", version="1.2.0", lifespan=lifespan)
 for router in (auth.router, assessments.router, billing.router):
     app.include_router(router, prefix="/api/v1")
 
@@ -60,7 +60,7 @@ def security_headers(response):
 async def guard(request: Request, call_next):
     path = request.url.path.rstrip("/")
     limits = {"/api/v1/auth/register": 8, "/api/v1/auth/login": 20, "/api/v1/auth/session/login": 20}
-    if request.method == "POST" and (path in limits or path.startswith("/api/v1/assessments/") or path in {"/api/v1/billing/checkout", "/api/v1/billing/portal"}):
+    if request.method == "POST" and (path in limits or path.startswith("/api/v1/assessments/") or path in {"/api/v1/billing/checkout", "/api/v1/billing/portal", "/api/v1/billing/sync", "/api/v1/billing/cancel"}):
         key = (request.client.host if request.client else "unknown", path)
         now = time.monotonic()
         window = requests_by_route.setdefault(key, deque())
@@ -101,6 +101,8 @@ def health(response: Response):
             db.execute(text("SELECT 1 FROM assessments LIMIT 1"))
             # A reachable database is not ready if the auth migration has not been applied.
             db.execute(text("SELECT auth_version FROM users LIMIT 1"))
+            db.execute(text("SELECT last_event_created_ns FROM billing_subscriptions LIMIT 1"))
+            db.execute(text("SELECT event_id FROM billing_events LIMIT 1"))
     except Exception:
         response.status_code = 503
         return {"status": "database_unavailable"}

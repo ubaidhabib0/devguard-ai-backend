@@ -1,0 +1,168 @@
+{
+  "notes": "Official published examples. Identifiers, merchant identifier, email and endpoint are sanitized placeholders; contract shape, prices and timestamps are otherwise preserved. No reference field has been invented. The current SDK separately declares optional subscription.reference; production ownership binding must fail closed if unavailable. Public documentation examples are not evidence of a completed real sandbox payment.",
+  "fixtures": {
+    "plan_retrieve": {
+      "source_url": "https://apidocs.getsafepay.com/api/collections/3342320/2s9YJaXPJe?environment=3342320-b9353cb3-1d0c-4396-b46a-3e34f03b485f&segregateAuth=true&versionTag=latest",
+      "source_item": "Find Plan / 200",
+      "method": "GET",
+      "path": "/client/plans/v1/{plan_id}/",
+      "payload": {
+        "data": {
+          "plan": {
+            "token": "plan_00000002-1111-4111-8111-111111111111",
+            "merchant_api_key": "sec_00000001-1111-4111-8111-111111111111",
+            "name": "",
+            "amount": "100",
+            "currency": "PKR",
+            "interval_count": 1,
+            "interval": "MONTH",
+            "product": "bananas",
+            "type": "RECURRING",
+            "trial_period_days": 0,
+            "description": "",
+            "created_at": "2023-09-29T08:05:44Z",
+            "updated_at": "2023-09-29T08:05:44Z",
+            "active": true,
+            "archived": false,
+            "number_of_billing_cycles": 0,
+            "apply_amount_change_on_existing_subscriptions": false,
+            "price_money": {
+              "currency": "PKR",
+              "amount": "100"
+            }
+          },
+          "request_id": ""
+        }
+      }
+    },
+    "subscription.created": {
+      "source_url": "https://safepay-docs.netlify.app/developers/webhooks/webhook-types/",
+      "source_section": "subscription.created",
+      "payload": {
+        "token": "evt_00000004-1111-4111-8111-111111111111",
+        "version": "2.0.0",
+        "merchant_api_key": "sec_00000001-1111-4111-8111-111111111111",
+        "type": "subscription.created",
+        "endpoint": "https://example.test/webhooks/safepay",
+        "data": {
+          "id": "sub_00000003-1111-4111-8111-111111111111",
+          "plan_id": "plan_00000002-1111-4111-8111-111111111111",
+          "customer_email": "customer@example.test",
+          "status": "INCOMPLETE",
+          "billing_cycle_anchor": {
+            "seconds": 1698758572,
+            "nanos": 667943762
+          },
+          "amount": 100000,
+          "currency": "PKR",
+          "balance": "0",
+          "started_at": {
+            "seconds": 1698758572,
+            "nanos": 667943762
+          },
+          "expires": true,
+          "current_period_start_date": {
+            "seconds": 1698758572,
+            "nanos": 667943762
+          },
+          "current_period_end_date": {
+            "seconds": 1698758631,
+            "nanos": 667943762
+          },
+          "number_of_billing_cycles": 2,
+          "updated_at": {
+            "seconds": 1698758572,
+            "nanos": 667943762
+          },
+          "created_at": {
+            "seconds": 1698758572,
+            "nanos": 667943762
+          }
+        },
+        "created_at": {
+          "seconds": 1698758572,
+          "nanos": 935293429
+        }
+      }
+    },
+    "subscription.canceled": {
+      "source_url": "https://safepay-docs.netlify.app/developers/webhooks/webhook-types/",
+      "source_section": "subscription.canceled",
+      "payload": {
+        "token": "evt_00000004-1111-4111-8111-111111111111",
+        "version": "2.0.0",
+        "merchant_api_key": "sec_00000001-1111-4111-8111-111111111111",
+        "type": "subscription.canceled",
+        "endpoint": "https://example.test/webhooks/safepay",
+        "data": {
+          "id": "sub_00000003-1111-4111-8111-111111111111",
+          "plan_id": "plan_00000002-1111-4111-8111-111111111111",
+          "customer_email": "customer@example.test",
+          "status": "CANCELED",
+          "amount": 300000,
+          "currency": "PKR",
+          "balance": "0",
+          "canceled_at": {
+            "seconds": 1698759228
+          },
+          "updated_at": {
+            "seconds": 1698759228
+          },
+          "created_at": {
+            "seconds": 1698759224
+          }
+        },
+        "created_at": {
+          "seconds": 1698758572,
+          "nanos": 935293429
+        }
+      }
+    },
+    "subscription.payment.succeeded": {
+      "source_url": "https://safepay-docs.netlify.app/developers/webhooks/webhook-types/",
+      "source_section": "subscription.payment.succeeded",
+      "payload": {
+        "token": "evt_00000004-1111-4111-8111-111111111111",
+        "version": "2.0.0",
+        "merchant_api_key": "sec_00000001-1111-4111-8111-111111111111",
+        "type": "subscription.payment.succeeded",
+        "endpoint": "https://example.test/webhooks/safepay",
+        "data": {
+          "id": "sub_00000003-1111-4111-8111-111111111111",
+          "plan_id": "plan_00000002-1111-4111-8111-111111111111",
+          "customer_email": "customer@example.test",
+          "status": "ACTIVE",
+          "billing_cycle_anchor": {
+            "seconds": 1698758633
+          },
+          "amount": 100000,
+          "currency": "PKR",
+          "balance": "0",
+          "current_period_start_date": {
+            "seconds": 1698758633
+          },
+          "current_period_end_date": {
+            "seconds": 1698758692
+          },
+          "last_paid_date": {
+            "seconds": 1698758586,
+            "nanos": 667158380
+          },
+          "current_billing_cycle": 1,
+          "updated_at": {
+            "seconds": 1698758573
+          },
+          "created_at": {
+            "seconds": 1698758573
+          },
+          "transaction_id": "txn_00000005-1111-4111-8111-111111111111",
+          "transaction_status": "COMPLETE"
+        },
+        "created_at": {
+          "seconds": 1698758586,
+          "nanos": 858671671
+        }
+      }
+    }
+  }
+}

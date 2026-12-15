@@ -2,7 +2,7 @@
 
 FastAPI serves the API and processes queued assessments for project source, website configuration, and suspicious URLs. It writes findings and account data to PostgreSQL.
 
-1. Provision PostgreSQL 18 and run `alembic upgrade head` from `devguard-ai-database` with the migration-owner connection. Release 1.1 requires migration `0002` (session revocation) before the new API is deployed.
+1. Provision PostgreSQL 18 and run `alembic upgrade head` from `devguard-ai-database` with the migration-owner connection. Release 1.2 requires migration `0003` (owned billing records and payment ledger) before the new API is deployed; migration `0002` preserves session revocation.
 2. Deploy this service using its Dockerfile or Python 3.12. The container listens on `PORT` when set and otherwise uses port 8000.
 3. Set `BACKEND_URL` to this service’s origin in the frontend’s build environment.
 
@@ -23,7 +23,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
 
-The health check is `/api/v1/health` (also `/health`). It checks the assessments table and the session-revocation schema. A missing database migration returns HTTP 503. The backend’s default local `PUBLIC_ORIGIN` is `http://localhost:3000`. The frontend proxies `/api` to the backend, so browser cookies and requests stay on the frontend origin; a public cross-origin API URL is not needed in the browser.
+The health check is `/api/v1/health` (also `/health`). It checks assessments, session revocation, and the billing ledger schema. A missing database migration returns HTTP 503. The backend’s default local `PUBLIC_ORIGIN` is `http://localhost:3000`. The frontend proxies `/api` to the backend, so browser cookies and requests stay on the frontend origin; a public cross-origin API URL is not needed in the browser.
 
 Use a persistent service for the assessment worker and allow DNS plus direct public TCP on ports 80 and 443 for website configuration checks. Configure the hosting network to restrict scanner access to infrastructure addresses. Failed, expired, and completed jobs discard stored ZIP payloads and full URL options; saved reports remain available to their owner.
 
@@ -39,13 +39,19 @@ The built-in request limiter is per API process and uses the client address supp
 
 ## Optional services
 
-Optional integrations use `WEB_RISK_API_KEY` for consent-based reputation checks. Stripe uses `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, and `STRIPE_PRICE_YEARLY`. Register `/api/v1/billing/webhook` on the API host for Checkout, subscription, and invoice events. The recurring USD prices are $5.99/month and $13.90/year. Enable Stripe Customer Portal and validate billing in test mode before opening checkout to users.
+Optional integrations use `WEB_RISK_API_KEY` for consent-based reputation checks. Billing requires an explicit `BILLING_PROVIDER` selection; its default is `unconfigured`. The recurring prices remain USD $5.99/month and $13.90/year.
+
+The Safepay adapter uses hosted subscription checkout, an opaque checkout reference tied to the signed-in account, and signed v2 webhooks. It validates the provider's actual plan before redirecting, records each event and paid transaction once, and grants access only through the verified absolute paid period. A success URL cannot grant Pro. Cancelling stops future billing while preserving already paid access through its verified end date. The app stores no card or receiving-bank credentials.
+
+See [the billing setup guide](docs/BILLING_SETUP.md) for `SAFEPAY_ENV`, merchant keys, plan IDs, webhook registration, runtime grants, supported events, and the exact sandbox acceptance checks. Live checkout additionally requires `SAFEPAY_LIVE_ENABLED=true`; keep it false until real merchant, sandbox, and settlement checks pass. The adapter's isolated tests do not prove that an account is approved or that money has reached a bank. Sandbox and live use separate databases and secrets.
+
+The legacy Stripe integration remains an optional selection with `BILLING_PROVIDER=stripe`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, and `STRIPE_PRICE_YEARLY`. Its webhook is `/api/v1/billing/webhook`; Safepay uses `/api/v1/billing/webhook/safepay`. Customer Portal requires a stored Stripe customer and API key. Do not switch providers or test/live keys on a database with existing subscriptions without a migration plan.
 
 Reputation checks remain visibly unavailable without a configured provider. Local phishing heuristics can find suspicious indicators; a low-risk or unmatched result does not certify a URL as safe. Project checks inspect source and supplied coverage reports without executing uploaded code. The application does not currently implement email verification, password recovery, or MFA; use an identity provider or add a verified recovery flow before treating it as a general customer account platform.
 
 ## Validation and dependency updates
 
-Run `python -m unittest discover -s tests -v` for isolated tests. The suite covers authentication and session revocation, CSRF checks, owner isolation, quotas, worker payload cleanup, URL and archive restrictions, and scanner/report behavior. To exercise PostgreSQL, apply the database repository migrations to a **disposable** test database and set `DEVGUARD_TEST_DATABASE_URL` to that database before running the suite. Integration tests create and retain test accounts in that database. Never point that variable at production.
+Run `python -m unittest discover -s tests -v` for isolated tests. The suite covers authentication and session revocation, CSRF checks, owner isolation, quotas, worker payload cleanup, URL and archive restrictions, scanner/report behavior, and billing signature/correlation/replay/paid-period protections. Billing fixtures preserve documented Safepay v2 shapes and explicitly test that an uncorrelated event cannot grant access. To exercise PostgreSQL, apply the database repository migrations to a **disposable** test database and set `DEVGUARD_TEST_DATABASE_URL` to that database before running the suite. Integration tests create and retain test accounts and billing records in that database. Never point that variable at production.
 
 `requirements.in` declares supported dependency ranges. `requirements.txt` locks every runtime package and its distribution hashes for Python 3.12. Install with `--require-hashes` to reproduce the checked environment. To update the lock, review the package changes and run:
 
