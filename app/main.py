@@ -1,10 +1,12 @@
 import asyncio
 import logging
+import re
 import time
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
@@ -44,6 +46,37 @@ async def lifespan(_):
 app = FastAPI(title="DevGuard AI", version="1.2.0", lifespan=lifespan)
 for router in (auth.router, assessments.router, billing.router):
     app.include_router(router, prefix="/api/v1")
+
+
+class ShieldCORSMiddleware(CORSMiddleware):
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+
+        allowed_path = (
+            path == "/api/v1/assessments/phishing"
+            or re.fullmatch(
+                r"/api/v1/assessments/[0-9a-fA-F-]{36}",
+                path
+            ) is not None
+        )
+
+        if scope["type"] == "http" and allowed_path:
+            await super().__call__(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
+app.add_middleware(
+    ShieldCORSMiddleware,
+    allow_origins=[
+        "https://ubix-shield-web.onrender.com"
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
+    max_age=600,
+)
+
 
 
 def security_headers(response):
