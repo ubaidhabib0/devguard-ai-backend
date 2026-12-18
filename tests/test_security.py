@@ -76,6 +76,28 @@ class AuthenticationSecurityTests(unittest.TestCase):
             with self.subTest(token_kind=cases.index(token)):
                 self.assertEqual(self.client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code, 401)
 
+    def test_shield_login_scope_and_cors(self):
+        self.register()
+        origin = "https://ubix-shield-web.onrender.com"
+        preflight = {"Origin": origin, "Access-Control-Request-Method": "POST",
+                     "Access-Control-Request-Headers": "authorization,content-type"}
+        self.assertEqual(self.client.options("/api/v1/auth/shield/login", headers=preflight).headers["access-control-allow-origin"], origin)
+        self.assertNotIn("access-control-allow-origin", self.client.options("/api/v1/auth/shield/login", headers={**preflight, "Origin": "https://foreign.example"}).headers)
+        self.client.cookies.clear()
+        self.assertEqual(self.client.post("/api/v1/auth/shield/login", headers={"Origin": "https://foreign.example"}, json=self.credentials).status_code, 403)
+        result = self.client.post("/api/v1/auth/shield/login", headers={"Origin": origin}, json=self.credentials)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["expires_in"], 900)
+        self.assertNotIn("set-cookie", result.headers)
+        token = result.json()["access_token"]
+        headers = {"Authorization": "Bearer " + token, "Origin": origin}
+        self.assertEqual(self.client.get("/api/v1/auth/me", headers=headers).status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/assessments", headers=headers).status_code, 403)
+        self.assertEqual(self.client.post("/api/v1/assessments/website", headers=headers, json={"url": "https://example.com", "authorized": True}).status_code, 403)
+        initial = self.client.post("/api/v1/assessments/phishing", headers=headers, json={"url": "https://example.com"})
+        self.assertEqual(initial.status_code, 202, initial.text)
+        self.assertEqual(self.client.get("/api/v1/assessments/" + initial.json()["id"], headers=headers).status_code, 200)
+
     def test_cross_origin_logout_does_not_revoke_session(self):
         self.register()
         for origin in (None, "null", "https://foreign.example"):

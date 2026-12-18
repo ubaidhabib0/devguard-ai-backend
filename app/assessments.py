@@ -159,8 +159,11 @@ def owned(db, user, assessment_id):
 
 
 @router.get("/{assessment_id}")
-def get_assessment(assessment_id: UUID, user: User = Depends(resolve_user), db: Session = Depends(session_dependency)):
-    return summary(owned(db, user, assessment_id), details=True)
+def get_assessment(assessment_id: UUID, request: Request, user: User = Depends(resolve_user), db: Session = Depends(session_dependency)):
+    item = owned(db, user, assessment_id)
+    if getattr(request.state, "shield_phishing_only", False) and item.source_type != "phishing":
+        raise HTTPException(404, "Assessment not found.")
+    return summary(item, details=True)
 
 
 @router.get("/{assessment_id}/pdf")

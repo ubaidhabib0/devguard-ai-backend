@@ -1,5 +1,6 @@
 from datetime import timedelta
 from hashlib import sha256
+from uuid import UUID
 
 import bcrypt
 import jwt
@@ -15,6 +16,9 @@ from .db import User, effective_tier, session_dependency, utc, utc_now
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 COOKIE = "devguard_session"
 TOKEN_SECONDS = 8 * 60 * 60
+SHIELD_TOKEN_SECONDS = 15 * 60
+SHIELD_SCOPE = "shield:phishing"
+SHIELD_ORIGIN = "https://ubix-shield-web.onrender.com"
 DUMMY = bcrypt.hashpw(b"devguard-timing-placeholder", bcrypt.gensalt(rounds=12))
 
 
@@ -49,6 +53,19 @@ def resolve_user(request: Request, db: Session = Depends(session_dependency)):
             require_origin(request)
     try:
         claims = jwt.decode(token or "", JWT_SECRET, algorithms=["HS256"], audience="devguard-api", issuer="devguard", options={"require": ["sub", "exp", "iat", "ver"]})
+        scope = claims.get("scope")
+        if scope is not None:
+            path = request.url.path
+            allowed = request.method == "POST" and path == "/api/v1/assessments/phishing"
+            if request.method == "GET" and path.startswith("/api/v1/assessments/"):
+                try:
+                    UUID(path.removeprefix("/api/v1/assessments/"))
+                    allowed = True
+                except ValueError:
+                    pass
+            if scope != SHIELD_SCOPE or not authorization or not allowed:
+                raise HTTPException(403, "This token is limited to Shield phishing assessments.")
+            request.state.shield_phishing_only = True
         user = db.get(User, claims["sub"])
         if user is not None and (type(claims["ver"]) is not int or claims["ver"] != user.auth_version):
             user = None
@@ -74,9 +91,13 @@ def profile(user):
     }
 
 
-def issue_token(user):
+def issue_token(user, *, shield=False):
     now = utc_now()
-    return jwt.encode({"sub": user.id, "ver": user.auth_version, "iat": now, "exp": now + timedelta(seconds=TOKEN_SECONDS), "aud": "devguard-api", "iss": "devguard"}, JWT_SECRET, algorithm="HS256")
+    seconds = SHIELD_TOKEN_SECONDS if shield else TOKEN_SECONDS
+    claims = {"sub": user.id, "ver": user.auth_version, "iat": now, "exp": now + timedelta(seconds=seconds), "aud": "devguard-api", "iss": "devguard"}
+    if shield:
+        claims["scope"] = SHIELD_SCOPE
+    return jwt.encode(claims, JWT_SECRET, algorithm="HS256")
 
 
 def authenticate(payload, db):
@@ -113,6 +134,18 @@ def register(payload: Registration, request: Request, response: Response, db: Se
 @router.post("/login")
 def login(payload: Login, db: Session = Depends(session_dependency)):
     return {"access_token": issue_token(authenticate(payload, db)), "token_type": "bearer"}
+
+
+@router.post("/shield/login")
+def login_shield(payload: Login, request: Request, db: Session = Depends(session_dependency)):
+    # Native clients do not send Origin; browser clients must use the approved application.
+    origin = request.headers.get("origin")
+    if origin is not None and origin != SHIELD_ORIGIN:
+        raise HTTPException(403, "Request origin is not allowed.")
+    if COOKIE in request.cookies:
+        raise HTTPException(403, "Use bearer-only Shield sign-in.")
+    return {"access_token": issue_token(authenticate(payload, db), shield=True),
+            "token_type": "bearer", "expires_in": SHIELD_TOKEN_SECONDS}
 
 
 @router.post("/session/login")

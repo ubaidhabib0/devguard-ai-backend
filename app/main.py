@@ -53,7 +53,7 @@ class ShieldCORSMiddleware(CORSMiddleware):
         path = scope.get("path", "")
 
         allowed_path = (
-            path == "/api/v1/assessments/phishing"
+            path in {"/api/v1/assessments/phishing", "/api/v1/auth/shield/login"}
             or re.fullmatch(
                 r"/api/v1/assessments/[0-9a-fA-F-]{36}",
                 path
@@ -92,7 +92,7 @@ def security_headers(response):
 @app.middleware("http")
 async def guard(request: Request, call_next):
     path = request.url.path.rstrip("/")
-    limits = {"/api/v1/auth/register": 8, "/api/v1/auth/login": 20, "/api/v1/auth/session/login": 20}
+    limits = {"/api/v1/auth/register": 8, "/api/v1/auth/login": 20, "/api/v1/auth/session/login": 20, "/api/v1/auth/shield/login": 8}
     if request.method == "POST" and (path in limits or path.startswith("/api/v1/assessments/") or path in {"/api/v1/billing/checkout", "/api/v1/billing/portal", "/api/v1/billing/sync", "/api/v1/billing/cancel"}):
         key = (request.client.host if request.client else "unknown", path)
         now = time.monotonic()
