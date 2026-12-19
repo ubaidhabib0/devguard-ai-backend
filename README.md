@@ -27,11 +27,13 @@ The health check is `/api/v1/health` (also `/health`). It checks assessments, se
 
 Use a persistent service for the assessment worker and allow DNS plus direct public TCP on ports 80 and 443 for website configuration checks. Configure the hosting network to restrict scanner access to infrastructure addresses. Failed, expired, and completed jobs discard stored ZIP payloads and full URL options; saved reports remain available to their owner.
 
+New phishing assessments retain only the normalized origin (scheme, host and port) in history rather than URL paths, queries or credentials. Without reputation consent, the queued heuristic also receives only the origin and derived URL flags. For an explicitly consented reputation lookup without embedded credentials, a normalized full URL remains in the queue until the worker completes, fails or expires; it can be sent to the configured provider. Existing historical records are not automatically rewritten. Website assessments retain their requested path because it identifies the authorized assessment target.
+
 ## Authentication and request protection
 
 Browser authentication uses HttpOnly, SameSite=Lax cookies, with Secure enabled in production. Cookie-authenticated changes require an exact match to `PUBLIC_ORIGIN`. Bearer tokens are available for API clients and expire after eight hours. Sign-out now invalidates **all existing sessions and bearer tokens for that account** in the database, including copied cookies. Tokens issued before release 1.1 are rejected; existing users must sign in again after the deployment. Sign-out with an already expired or revoked session still clears the cookie.
 
-Assessment history and PDF downloads are restricted to the authenticated owner. Account scan quotas are enforced atomically in PostgreSQL. Request bodies, active jobs per user, uploaded archives, scanner responses, and report findings are bounded.
+Assessment history and PDF downloads are restricted to the authenticated owner. Account scan quotas are enforced atomically in PostgreSQL. Request bodies, active jobs per user, uploaded archives, scanner responses, and report findings are bounded. Invalid request data returns a generic HTTP 422 detail without reflecting rejected credentials or scan inputs.
 
 Uploads accept standard stored or Deflate ZIP members. Bzip2/LZMA, ZIP64, split archives, links, duplicate names, traversal paths, paths deeper than 32 components, and paths longer than 1,024 UTF-8 bytes are rejected. Source inspection stops at its analysis deadline; Python files above 40,000 tokens skip AST inspection with a coverage note. Reports retain up to 300 individual findings and preserve the full severity totals so truncation is visible.
 
@@ -63,4 +65,4 @@ python -m unittest discover -s tests -v
 python -m pip_audit -r requirements.txt --strict
 ```
 
-Install `pip-audit` in the development environment before the last command. CI checks the locked dependencies, runs the tests, and audits known advisories on every push, pull request, and weekly schedule. A clean audit only means no matching known dependency advisories were reported at the time of that check.
+Install `pip-audit` in the development environment before the last command. CI checks the locked dependencies, runs the SQLite tests and a separate mandatory PostgreSQL 18 test job, and audits known advisories on every push, pull request, and weekly schedule. The PostgreSQL job checks out a pinned revision of the database repository, applies its locked Alembic migrations to an ephemeral CI service and verifies the schema is at head before running the backend suite. [Run #14](https://github.com/ubaidhabib0/devguard-ai-backend/actions/runs/50498631453) verified 65 tests in both modes. Provider billing fixtures use stubs; they are not end-to-end Safepay merchant sandbox transactions. A clean audit only means no matching known dependency advisories were reported at the time of that check.
