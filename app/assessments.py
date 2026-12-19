@@ -148,7 +148,16 @@ def submit_phishing(payload: PhishingInput, user: User = Depends(resolve_user), 
     url, _, flags = parse_url(payload.url, allow_credentials=True)
     if len(url) > 8192:
         raise ScanError("The encoded URL is too long.")
-    return enqueue(db, user, "phishing", urlsplit(url).hostname, visible_url(url), {"flags": flags, "reputation": payload.reputation, "analysis_url": url})
+    # The heuristic uses scheme, host, port and flags only. Never retain
+    # private path/query values in history, and keep the full URL in queued
+    # options only when a consented reputation check actually needs it.
+    parts = urlsplit(url)
+    origin = urlunsplit((parts.scheme, parts.netloc, "", "", ""))
+    lookup = payload.reputation and not flags.get("credentials")
+    return enqueue(db, user, "phishing", parts.hostname, origin, {
+        "flags": flags, "reputation": payload.reputation,
+        "analysis_url": url if lookup else origin,
+    })
 
 
 def owned(db, user, assessment_id):
