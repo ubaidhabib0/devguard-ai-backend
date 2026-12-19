@@ -69,7 +69,7 @@ class ShieldReport(StrictModel):
     notes: list[str] = Field(min_length=1, max_length=5)
 
 
-def _eligible_origin(origin: str, source_had_credentials: bool) -> tuple[str, str]:
+def eligible_origin(origin: str, source_had_credentials: bool) -> tuple[str, str]:
     # Never suppress a legacy credential-in-URL warning by passing a sanitized
     # origin. Such inputs stay with the existing local detector until parity.
     if source_had_credentials is not False or not isinstance(origin, str):
@@ -142,6 +142,13 @@ def _validate_report(body: bytes, origin: str, host: str, reputation_consent: bo
         raise ShieldAssessmentError("invalid_response") from None
 
 
+def service_ready() -> bool:
+    """Report configuration presence only, not live reachability or health."""
+    return (os.getenv("DEVGUARD_SHIELD_ENABLED") == "true"
+            and bool(re.fullmatch(r"ubix_dg1_[A-Za-z0-9_-]{43}",
+                                  os.getenv("DEVGUARD_SHIELD_SERVICE_TOKEN", ""))))
+
+
 def scan_origin(origin: str, *, assessment_consent: bool, source_had_credentials: bool,
                 reputation_consent: bool = False, _transport: httpx.BaseTransport | None = None) -> dict:
     """Send a consented origin to the fixed service, with no automatic retry.
@@ -156,7 +163,7 @@ def scan_origin(origin: str, *, assessment_consent: bool, source_had_credentials
         raise ShieldAssessmentError("disabled")
     if assessment_consent is not True or type(reputation_consent) is not bool:
         raise ShieldAssessmentError("consent")
-    canonical, host = _eligible_origin(origin, source_had_credentials)
+    canonical, host = eligible_origin(origin, source_had_credentials)
     token = os.getenv("DEVGUARD_SHIELD_SERVICE_TOKEN", "")
     if not re.fullmatch(r"ubix_dg1_[A-Za-z0-9_-]{43}", token):
         raise ShieldAssessmentError("configuration")

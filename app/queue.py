@@ -7,6 +7,7 @@ from .archive import ScanError
 from .db import Assessment, Session, identifier, utc_now
 from .project import github_archive, project_scan
 from .website import phishing_scan, website_scan
+from .shield_client import scan_origin
 
 log = logging.getLogger(__name__)
 
@@ -14,6 +15,12 @@ log = logging.getLogger(__name__)
 def run_job(kind, source, options, archive, progress):
     if kind == "phishing":
         progress(55)
+        if options.get("engine") == "shield_service_v1":
+            # Source is the validated origin, never the original URL. Missing
+            # consent fails closed, and service failures are not clean results.
+            return scan_origin(source, assessment_consent=options.get("assessment_consent"),
+                               source_had_credentials=False,
+                               reputation_consent=options.get("reputation_consent", False))
         return phishing_scan(options.get("analysis_url", source), options["flags"], options["reputation"])
     if kind == "website":
         progress(35)

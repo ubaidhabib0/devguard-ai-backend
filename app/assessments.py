@@ -5,7 +5,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -16,6 +16,7 @@ from .config import MAX_ARCHIVE
 from .db import Assessment, User, effective_tier, session_dependency, utc, utc_now
 from .project import github_reference
 from .reports import export_report
+from .shield_client import eligible_origin, service_ready
 from .website import CHECKS, parse_url, validate_target
 
 router = APIRouter(prefix="/assessments", tags=["Assessments"])
@@ -32,6 +33,12 @@ class WebsiteInput(URLInput):
 
 class PhishingInput(URLInput):
     reputation: bool = False
+
+
+class ShieldPhishingInput(URLInput):
+    model_config = ConfigDict(extra="forbid")
+    assessment_consent: StrictBool
+    reputation_consent: StrictBool = False
 
 
 def summary(row, *, details=False):
@@ -157,6 +164,36 @@ def submit_phishing(payload: PhishingInput, user: User = Depends(resolve_user), 
     return enqueue(db, user, "phishing", parts.hostname, origin, {
         "flags": flags, "reputation": payload.reputation,
         "analysis_url": url if lookup else origin,
+    })
+
+
+@router.get("/phishing/shield/configuration")
+def shield_phishing_configuration(request: Request, user: User = Depends(resolve_user)):
+    if getattr(request.state, "shield_phishing_only", False):
+        raise HTTPException(403, "Shield service assessment requires a DevGuard account session.")
+    return {"configured": service_ready(), "mode": "origin_only"}
+
+
+@router.post("/phishing/shield", status_code=202)
+def submit_shield_phishing(payload: ShieldPhishingInput, request: Request,
+                           user: User = Depends(resolve_user), db: Session = Depends(session_dependency)):
+    # A scoped Shield account connection cannot call back into Shield via DevGuard.
+    if getattr(request.state, "shield_phishing_only", False):
+        raise HTTPException(403, "Shield service assessment requires a DevGuard account session.")
+    if payload.assessment_consent is not True:
+        raise HTTPException(403, "Explicit consent to send the URL origin to Shield is required.")
+    if not service_ready():
+        raise HTTPException(503, "Shield service integration is not configured.")
+    url, _, flags = parse_url(payload.url, allow_credentials=True)
+    if len(url) > 8192:
+        raise ScanError("The encoded URL is too long.")
+    parts = urlsplit(url)
+    origin, host = eligible_origin(urlunsplit((parts.scheme, parts.netloc, "", "", "")), flags["credentials"])
+    # Only this new request opts into service dispatch. Existing jobs and clients
+    # keep the local detector, including credential signals and full-URL lookups.
+    return enqueue(db, user, "phishing", host, origin, {
+        "engine": "shield_service_v1", "assessment_consent": True,
+        "reputation_consent": payload.reputation_consent,
     })
 
 
