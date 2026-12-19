@@ -6,6 +6,7 @@ from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -114,6 +115,13 @@ async def guard(request: Request, call_next):
             request._body = bytes(payload)
     response = await call_next(request)
     return security_headers(response)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_: Request, __: RequestValidationError):
+    # FastAPI's default validation response can include rejected input values
+    # (including credentials or private scan data). Do not echo them.
+    return JSONResponse({"detail": "Invalid request data."}, status_code=422)
 
 
 @app.exception_handler(ScanError)
