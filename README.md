@@ -1,5 +1,7 @@
 # DevGuard AI backend
 
+**Live application:** [Open DevGuard AI](https://devguard-ai-frontend-seven.vercel.app/) · [API health](https://devguard-ai-backend-ylat.onrender.com/api/v1/health)
+
 FastAPI serves the API and processes queued assessments for project source, website configuration, and suspicious URLs. It writes findings and account data to PostgreSQL.
 
 1. Provision PostgreSQL 18 and run `alembic upgrade head` from `devguard-ai-database` with the migration-owner connection. Release 1.2 requires migration `0003` (owned billing records and payment ledger) before the new API is deployed; migration `0002` preserves session revocation.
