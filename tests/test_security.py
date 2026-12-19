@@ -127,6 +127,26 @@ class AuthenticationSecurityTests(unittest.TestCase):
         self.assertEqual(rejected.headers["Cache-Control"], "no-store")
         self.assertEqual(rejected.headers["X-Content-Type-Options"], "nosniff")
 
+    def test_validation_errors_do_not_echo_rejected_credentials(self):
+        marker = "synthetic-sensitive-input-only-for-regression-test"
+        routes = (
+            ("/api/v1/auth/register", self.origin),
+            ("/api/v1/auth/login", self.origin),
+            ("/api/v1/auth/session/login", self.origin),
+            ("/api/v1/auth/shield/login", {"Origin": "https://ubix-shield-web.onrender.com"}),
+        )
+        for path, headers in routes:
+            with self.subTest(path=path):
+                response = self.client.post(path, headers=headers, json={
+                    "name": "Validation Reviewer",
+                    "email": {"value": marker},
+                    "password": [marker],
+                })
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json(), {"detail": "Invalid request data."})
+                self.assertNotIn(marker, response.text)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+
     def test_oversized_json_rejected_before_password_work(self):
         with patch("app.auth.authenticate") as authenticate:
             response = self.client.post("/api/v1/auth/login", content=b"x" * 32769,
