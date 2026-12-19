@@ -65,4 +65,29 @@ python -m unittest discover -s tests -v
 python -m pip_audit -r requirements.txt --strict
 ```
 
-Install `pip-audit` in the development environment before the last command. CI checks the locked dependencies, runs the SQLite tests and a separate mandatory PostgreSQL 18 test job, and audits known advisories on every push, pull request, and weekly schedule. The PostgreSQL job checks out a pinned revision of the database repository, applies its locked Alembic migrations to an ephemeral CI service and verifies the schema is at head before running the backend suite. [Run #14](https://github.com/ubaidhabib0/devguard-ai-backend/actions/runs/50498631453) verified 65 tests in both modes. Provider billing fixtures use stubs; they are not end-to-end Safepay merchant sandbox transactions. A clean audit only means no matching known dependency advisories were reported at the time of that check.
+Install `pip-audit` in the development environment before the last command. CI checks the locked dependencies, runs the SQLite tests and a separate mandatory PostgreSQL 18 test job, and audits known advisories on every push, pull request, and weekly schedule. The PostgreSQL job checks out a pinned revision of the database repository, applies its locked Alembic migrations to an ephemeral CI service and verifies the schema is at head before running the backend suite. [Run #16](https://github.com/ubaidhabib0/devguard-ai-backend/actions/runs/50498867614) passed the updated 66-test suite including phishing URL retention regressions, and [run #17](https://github.com/ubaidhabib0/devguard-ai-backend/actions/runs/50498953239) passed both validation jobs at commit `1567eb4`. On 19 December 2026, Render reported this commit deployed and the public [API health endpoint](https://devguard-ai-backend-ylat.onrender.com/api/v1/health) returned `{"status":"ok"}`. This confirms readiness of that deployment at the time of the check, not merchant settlement or independent penetration testing. Provider billing fixtures use stubs; they are not end-to-end Safepay merchant sandbox transactions. A clean audit only means no matching known dependency advisories were reported at the time of that check.
+## Target UBIX architecture (planned, not yet deployed)
+
+DevGuard AI is the software security and quality assessment platform under UBIX. Shield AI is the designated future phishing and external threat-intelligence provider. The existing DevGuard phishing endpoints and historical results remain supported until completion of the migration.
+
+```mermaid
+flowchart LR
+    Web[Next.js web dashboard] --> API[DevGuard FastAPI]
+    Flutter[Future Flutter client] --> API
+    API --> Worker[Bounded authorized assessment worker]
+    API --> Data[(DevGuard PostgreSQL)]
+    Worker --> Data
+    Worker -. consented threat query .-> Shield[Shield versioned threat API]
+    Shield --> ShieldData[(Separate Shield data)]
+    Shield -. opt-in reputation .-> Provider[External reputation provider]
+```
+
+### Migration acceptance gates
+
+1. Implement and validate Shield's replacement phishing functionality with equivalent explainable indicators, consent, privacy and error semantics. Keep both current clients working until the replacement is verified.
+2. Define a versioned Shield threat-report contract. Authenticate server-to-server with a dedicated narrow service credential kept in backend secret settings, never in browser or Flutter bundles; reject revoked or unauthorized access and rate-limit bounded requests. Do not share user bearer tokens or database credentials across services.
+3. DevGuard must retain ownership checks, assessment quota accounting, audit-safe metadata and existing historical report retrieval. Add contract and outage tests; a dependency failure is an unavailable assessment, never a safe verdict. The provider receives the minimum needed data only after explicit consent.
+4. Switch new assessments only after live integration and compatibility tests. Remove the old duplicate detection engine and legacy Shield-to-DevGuard dependency only after migration verification, with a rollback path. Do not delete historical records, enums, migrations, billing data, or unrelated functionality.
+5. Keep dynamic website/API checks scoped to systems the user is authorized to test. Preserve sandbox-only billing validation and all signature, replay and entitlement controls.
+
+The future Flutter client must integrate with the existing DevGuard API, not create a separate identity database. No native stores, signing, service-to-service authentication, or migrated threat functionality are implied by this plan.
