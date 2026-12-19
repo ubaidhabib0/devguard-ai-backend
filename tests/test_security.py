@@ -147,6 +147,29 @@ class AuthenticationSecurityTests(unittest.TestCase):
                 self.assertNotIn(marker, response.text)
                 self.assertEqual(response.headers["Cache-Control"], "no-store")
 
+    def test_phishing_history_and_pending_options_minimize_private_urls(self):
+        self.register()
+        marker = "synthetic-private-url-value"
+        origin = "https://example.org"
+        raw = f"{origin}/reset/{marker}?token={marker}"
+        cases = (
+            (raw, False, origin),
+            (raw, True, raw),
+            (f"https://user:{marker}@example.org/reset/{marker}?token={marker}", True, origin),
+        )
+        for url, consent, queued_url in cases:
+            with self.subTest(consent=consent, embedded_credentials="@" in url):
+                response = self.client.post("/api/v1/assessments/phishing", headers=self.origin,
+                                            json={"url": url, "reputation": consent})
+                self.assertEqual(response.status_code, 202, response.text)
+                self.assertEqual(response.json()["source_reference"], origin)
+                self.assertNotIn(marker, response.text)
+                with Session.begin() as db:
+                    row = db.get(Assessment, response.json()["id"])
+                    self.assertEqual(row.source_reference, origin)
+                    self.assertEqual(row.options["analysis_url"], queued_url)
+                    db.delete(row)  # Remove only this isolated pending test fixture.
+
     def test_oversized_json_rejected_before_password_work(self):
         with patch("app.auth.authenticate") as authenticate:
             response = self.client.post("/api/v1/auth/login", content=b"x" * 32769,
