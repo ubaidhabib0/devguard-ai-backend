@@ -201,6 +201,79 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/v1/auth/session/login", headers=self.origin, json={"email": "first@example.org", "password": "wrong-password"}).status_code, 401)
         self.assertEqual(self.client.post("/api/v1/auth/session/login", headers=self.origin, json={"email": "first@example.org", "password": "a-valid-test-password-12"}).status_code, 200)
 
+    def test_shield_service_explicit_opt_in_and_legacy_compatibility(self):
+        from app.shield_client import ShieldAssessmentError
+        import secrets
+
+        base = "/api/v1/assessments"
+        route = base + "/phishing/shield"
+        config = route + "/configuration"
+        self.assertEqual(self.client.post(route, headers=self.origin, json={
+            "url": "https://example.org", "assessment_consent": True}).status_code, 401)
+        self.register("shield-origin-review@example.org")
+        with patch.dict(os.environ, {"DEVGUARD_SHIELD_ENABLED": "false"}):
+            self.assertEqual(self.client.get(config).json(), {"configured": False, "mode": "origin_only"})
+            self.assertEqual(self.client.post(route, headers=self.origin, json={
+                "url": "https://example.org", "assessment_consent": True}).status_code, 503)
+        credentials = {"DEVGUARD_SHIELD_ENABLED": "true",
+                       "DEVGUARD_SHIELD_SERVICE_TOKEN": "ubix_dg1_" + secrets.token_urlsafe(32)}
+        report = {"engine": "Shield phishing rules v1", "origin": "https://paypa1.example.org",
+                  "host": "paypa1.example.org", "verdict": "Suspicious indicators",
+                  "findings": [{"module": "Phishing signals", "severity": "medium",
+                                "title": "Hostname resembles paypal outside its listed domains",
+                                "evidence": "paypa1.example.org", "location": "",
+                                "recommendation": "Verify the destination."}],
+                  "reputation": {"status": "skipped", "threat_types": [], "reason": "consent_required"},
+                  "notes": ["Heuristics are not proof of safety."]}
+        with patch.dict(os.environ, credentials), patch("app.queue.scan_origin", return_value=report) as scan:
+            self.assertEqual(self.client.get(config).json(), {"configured": True, "mode": "origin_only"})
+            with TestClient(app) as scoped:
+                login = scoped.post("/api/v1/auth/shield/login", json={
+                    "email": "shield-origin-review@example.org", "password": "a-valid-test-password-12"})
+                self.assertEqual(login.status_code, 200, login.text)
+                headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+                self.assertEqual(scoped.get(config, headers=headers).status_code, 403)
+                self.assertEqual(scoped.post(route, headers=headers, json={
+                    "url": "https://example.org", "assessment_consent": True}).status_code, 403)
+            for body, status in [
+                ({"url": "https://example.org"}, 422),
+                ({"url": "https://example.org", "assessment_consent": False}, 403),
+                ({"url": "https://example.org", "assessment_consent": "true"}, 422),
+                ({"url": "https://user:password@example.org", "assessment_consent": True}, 422),
+                ({"url": "http://127.0.0.1", "assessment_consent": True}, 422),
+            ]:
+                self.assertEqual(self.client.post(route, headers=self.origin, json=body).status_code, status)
+            scan.assert_not_called()
+            path, result = self.job(self.client.post(route, headers=self.origin, json={
+                "url": "https://paypa1.example.org/private?token=synthetic", "assessment_consent": True,
+            }))
+            scan.assert_called_once_with("https://paypa1.example.org", assessment_consent=True,
+                                         source_had_credentials=False, reputation_consent=False)
+            self.assertEqual(result["engine"], "Shield phishing rules v1")
+            item = self.client.get(path).json()
+            self.assertEqual(item["source_reference"], "https://paypa1.example.org")
+            self.assertNotIn("synthetic", str(item))
+            self.assertNotIn("/private", str(item))
+            _, result = self.job(self.client.post(base + "/phishing", headers=self.origin,
+                json={"url": "https://user:synthetic-secret@example.org"}))
+            self.assertEqual(result["verdict"], "Suspicious indicators")
+            scan.assert_called_once()
+        with patch.dict(os.environ, credentials), patch("app.queue.scan_origin",
+                side_effect=ShieldAssessmentError("unavailable")) as scan:
+            initial = self.client.post(route, headers=self.origin, json={
+                "url": "https://example.org", "assessment_consent": True, "reputation_consent": True})
+            self.assertEqual(initial.status_code, 202, initial.text)
+            path = f"{base}/{initial.json()['id']}"
+            for _ in range(32):
+                item = self.client.get(path).json()
+                if item["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.2)
+            self.assertEqual(item["status"], "failed")
+            self.assertIn("No Shield assessment was completed", item["error_message"])
+            scan.assert_called_once_with("https://example.org", assessment_consent=True,
+                                         source_had_credentials=False, reputation_consent=True)
+
     def test_project_submission_and_website_tier(self):
         self.register("project@example.org")
         base = "/api/v1/assessments"
