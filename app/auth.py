@@ -32,6 +32,11 @@ class Registration(Login):
     password: str = Field(min_length=12, max_length=128)
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
+
+
 def require_origin(request):
     if request.headers.get("origin") != PUBLIC_ORIGIN:
         raise HTTPException(403, "Request origin is not allowed.")
@@ -185,6 +190,30 @@ def logout_native(request: Request, db: Session = Depends(session_dependency)):
     if scheme.lower() != "bearer" or not token.strip():
         raise HTTPException(401, "Sign in to continue.")
     revoke_sessions(request, db)
+
+
+@router.post("/password", status_code=204)
+def change_password(payload: PasswordChange, request: Request, response: Response,
+                    user: User = Depends(resolve_user), db: Session = Depends(session_dependency)):
+    # Browser callers must be same-origin even if they attach a bearer.
+    # resolve_user already refuses scoped Shield tokens on this route.
+    if "origin" in request.headers or COOKIE in request.cookies:
+        require_origin(request)
+    if not bcrypt.checkpw(password_input(payload.current_password), user.password_hash.encode()):
+        raise HTTPException(403, "The current password is incorrect.")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(422, "Choose a different password.")
+    replacement = bcrypt.hashpw(password_input(payload.new_password), bcrypt.gensalt(rounds=12)).decode()
+    # A concurrent logout or password change must not overwrite another update.
+    changed = db.execute(
+        update(User).where(User.id == user.id, User.auth_version == user.auth_version)
+        .values(password_hash=replacement, auth_version=User.auth_version + 1)
+    )
+    if changed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Your session changed. Sign in again and retry.")
+    db.commit()
+    response.delete_cookie(COOKIE, path="/api", secure=PRODUCTION, httponly=True, samesite="lax")
 
 
 @router.get("/me")

@@ -41,6 +41,20 @@ Uploads accept standard stored or Deflate ZIP members. Bzip2/LZMA, ZIP64, split 
 
 The built-in request limiter is per API process and uses the client address supplied by Uvicorn. It does not accept a caller's `X-Forwarded-For` as an identity on its own. In a proxy deployment, only trust the actual proxy addresses through `FORWARDED_ALLOW_IPS` and ensure that the proxy overwrites client-supplied forwarding headers. Do not set a wildcard on a backend that also accepts direct untrusted traffic. Configure a shared ingress rate limiter before scaling to multiple replicas or relying on per-client limits across different servers.
 
+### Account password changes
+
+The native-session candidate adds `POST /api/v1/auth/password` for a signed-in
+account. Supply `current_password` and a different `new_password` (12–128
+characters) in the JSON body. The backend verifies the current password, limits
+attempts and body size, atomically updates the password hash and session
+version, and invalidates all existing sessions on success (HTTP 204). Cookie
+requests require the configured exact origin; scoped Shield tokens cannot use
+this route. Native clients use an unscoped bearer. Both clients must sign in
+again after success; no password or session secret is logged or returned.
+This is not email verification, password recovery, or account deletion.
+No schema migration is needed. Keep this candidate out of production until
+the independent staging and release gates pass.
+
 ## Optional services
 
 Optional integrations use `WEB_RISK_API_KEY` for consent-based reputation checks. Billing requires an explicit `BILLING_PROVIDER` selection; its default is `unconfigured`. The recurring prices remain USD $5.99/month and $13.90/year.

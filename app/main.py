@@ -93,7 +93,7 @@ def security_headers(response):
 @app.middleware("http")
 async def guard(request: Request, call_next):
     path = request.url.path.rstrip("/")
-    limits = {"/api/v1/auth/register": 8, "/api/v1/auth/login": 20, "/api/v1/auth/session/login": 20, "/api/v1/auth/shield/login": 8}
+    limits = {"/api/v1/auth/register": 8, "/api/v1/auth/login": 20, "/api/v1/auth/session/login": 20, "/api/v1/auth/shield/login": 8, "/api/v1/auth/password": 5, "/api/v1/auth/native/logout-all": 20}
     if request.method == "POST" and (path in limits or path.startswith("/api/v1/assessments/") or path in {"/api/v1/billing/checkout", "/api/v1/billing/portal", "/api/v1/billing/sync", "/api/v1/billing/cancel"}):
         key = (request.client.host if request.client else "unknown", path)
         now = time.monotonic()

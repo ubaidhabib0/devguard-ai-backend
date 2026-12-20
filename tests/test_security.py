@@ -80,6 +80,53 @@ class AuthenticationSecurityTests(unittest.TestCase):
             self.assertEqual(native.post(path, headers=headers).status_code, 204)
             self.assertEqual(native.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {new}"}).status_code, 200)
 
+    def test_password_change_requires_current_password_and_revokes_all_sessions(self):
+        self.register()
+        old_cookie = self.client.cookies.get(COOKIE)
+        route = "/api/v1/auth/password"
+        replacement = "new-fixture-password-456"
+        payload = {"current_password": self.credentials["password"], "new_password": replacement}
+        with TestClient(app) as native:
+            login = native.post("/api/v1/auth/login", json=self.credentials)
+            self.assertEqual(login.status_code, 200)
+            bearer = {"Authorization": f"Bearer {login.json()['access_token']}"}
+            scoped = native.post("/api/v1/auth/shield/login", json=self.credentials).json()["access_token"]
+            self.assertEqual(native.post(route, json=payload, headers={"Authorization": f"Bearer {scoped}"}).status_code, 403)
+            self.assertEqual(self.client.post(route, json=payload).status_code, 403)
+            self.assertEqual(native.post(route, json=payload, headers={**bearer, "Origin": "https://foreign.example"}).status_code, 403)
+            wrong = native.post(route, json={**payload, "current_password": "wrong-fixture-value"}, headers=bearer)
+            self.assertEqual(wrong.status_code, 403)
+            self.assertNotIn("wrong-fixture-value", wrong.text)
+            self.assertEqual(native.get("/api/v1/auth/me", headers=bearer).status_code, 200)
+            result = native.post(route, json=payload, headers=bearer)
+            self.assertEqual(result.status_code, 204, result.text)
+            self.assertEqual(native.get("/api/v1/auth/me", headers=bearer).status_code, 401)
+            self.assertEqual(native.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {old_cookie}"}).status_code, 401)
+            self.assertEqual(native.post("/api/v1/auth/login", json=self.credentials).status_code, 401)
+            self.assertEqual(native.post("/api/v1/auth/login", json={**self.credentials, "password": replacement}).status_code, 200)
+
+    def test_browser_password_change_requires_origin_and_clears_cookie(self):
+        self.register()
+        path = "/api/v1/auth/password"
+        data = {"current_password": self.credentials["password"], "new_password": "new-browser-fixture-456"}
+        self.assertEqual(self.client.post(path, json={**data, "new_password": "short"}, headers=self.origin).status_code, 422)
+        self.assertEqual(self.client.post(path, json={**data, "new_password": data["current_password"]}, headers=self.origin).status_code, 422)
+        response = self.client.post(path, json=data, headers=self.origin)
+        self.assertEqual(response.status_code, 204)
+        self.assertIn("Max-Age=0", response.headers["set-cookie"])
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 401)
+
+    def test_password_change_rate_and_body_limits(self):
+        self.register()
+        route = "/api/v1/auth/password"
+        with patch("app.auth.bcrypt.checkpw") as check:
+            rejected = self.client.post(route, content=b"x" * 32769, headers=self.origin)
+            self.assertEqual(rejected.status_code, 413)
+            for _ in range(4):
+                self.assertEqual(self.client.post(route, json={}, headers=self.origin).status_code, 422)
+            self.assertEqual(self.client.post(route, json={}, headers=self.origin).status_code, 429)
+            check.assert_not_called()
+
     def test_unversioned_expired_wrong_audience_and_tampered_tokens_fail(self):
         user = self.register()
         now = utc_now()
