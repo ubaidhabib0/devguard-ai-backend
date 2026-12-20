@@ -157,19 +157,34 @@ def login_session(payload: Login, request: Request, response: Response, db: Sess
 @router.post("/session/logout", status_code=204)
 def logout_session(request: Request, response: Response, db: Session = Depends(session_dependency)):
     require_origin(request)
+    revoke_sessions(request, db)
+    response.delete_cookie(COOKIE, path="/api", secure=PRODUCTION, httponly=True, samesite="lax")
+
+
+def revoke_sessions(request, db):
     try:
         user = resolve_user(request, db)
     except HTTPException as exc:
-        # Clearing an already expired or revoked session is an idempotent operation.
+        # An expired or already revoked session is idempotent. Scope violations
+        # must still be rejected, including Shield-only bearer credentials.
         if exc.status_code != 401:
             raise
     else:
-        # A copied cookie or bearer token must stop working when the owner signs out.
-        # The version predicate also prevents a concurrent/stale logout revoking a new login.
         db.execute(update(User).where(User.id == user.id, User.auth_version == user.auth_version)
                    .values(auth_version=User.auth_version + 1))
         db.commit()
-    response.delete_cookie(COOKIE, path="/api", secure=PRODUCTION, httponly=True, samesite="lax")
+
+
+@router.post("/native/logout-all", status_code=204)
+def logout_native(request: Request, db: Session = Depends(session_dependency)):
+    # This route is for explicit native bearer revocation only. It must never
+    # authenticate a browser cookie or accept a cross-origin browser request.
+    if "origin" in request.headers or COOKIE in request.cookies:
+        raise HTTPException(403, "Use the web session sign-out instead.")
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise HTTPException(401, "Sign in to continue.")
+    revoke_sessions(request, db)
 
 
 @router.get("/me")

@@ -59,6 +59,27 @@ class AuthenticationSecurityTests(unittest.TestCase):
             self.assertEqual(stale.post("/api/v1/auth/session/logout", headers={**self.origin, "Authorization": f"Bearer {copied_token}"}).status_code, 204)
         self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 200)
 
+    def test_native_logout_all_requires_bearer_and_revokes_web_and_native_sessions(self):
+        self.register()
+        cookie = self.client.cookies.get(COOKIE)
+        path = "/api/v1/auth/native/logout-all"
+        self.assertEqual(self.client.post(path).status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 200)
+        with TestClient(app) as native:
+            self.assertEqual(native.post(path).status_code, 401)
+            token = native.post("/api/v1/auth/login", json=self.credentials).json()["access_token"]
+            headers = {"Authorization": f"Bearer {token}"}
+            self.assertEqual(native.post(path, headers={**headers, "Origin": "https://foreign.example"}).status_code, 403)
+            scoped = native.post("/api/v1/auth/shield/login", json=self.credentials).json()["access_token"]
+            self.assertEqual(native.post(path, headers={"Authorization": f"Bearer {scoped}"}).status_code, 403)
+            self.assertEqual(native.get("/api/v1/auth/me", headers=headers).status_code, 200)
+            self.assertEqual(native.post(path, headers=headers).status_code, 204)
+            self.assertEqual(native.get("/api/v1/auth/me", headers=headers).status_code, 401)
+            self.assertEqual(native.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {cookie}"}).status_code, 401)
+            new = native.post("/api/v1/auth/login", json=self.credentials).json()["access_token"]
+            self.assertEqual(native.post(path, headers=headers).status_code, 204)
+            self.assertEqual(native.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {new}"}).status_code, 200)
+
     def test_unversioned_expired_wrong_audience_and_tampered_tokens_fail(self):
         user = self.register()
         now = utc_now()
