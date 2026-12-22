@@ -73,15 +73,26 @@ def enabled_flag(name):
 
 
 RECOVERY_ENABLED = enabled_flag("DEVGUARD_RECOVERY_ENABLED")
+EMAIL_VERIFICATION_ENABLED = enabled_flag("DEVGUARD_EMAIL_VERIFICATION_ENABLED")
+MFA_ENROLLMENT_ENABLED = enabled_flag("DEVGUARD_MFA_ENROLLMENT_ENABLED")
+MFA_KEY = os.environ.get("DEVGUARD_MFA_KEY", "")
 CLOSURE_REQUESTS_ENABLED = enabled_flag("DEVGUARD_CLOSURE_REQUESTS_ENABLED")
 RECOVERY_SMTP_HOST = os.environ.get("RECOVERY_SMTP_HOST", "")
 RECOVERY_SMTP_USERNAME = os.environ.get("RECOVERY_SMTP_USERNAME", "")
 RECOVERY_SMTP_PASSWORD = os.environ.get("RECOVERY_SMTP_PASSWORD", "")
 RECOVERY_MAIL_FROM = os.environ.get("RECOVERY_MAIL_FROM", "")
-if RECOVERY_ENABLED:
+if RECOVERY_ENABLED or EMAIL_VERIFICATION_ENABLED:
     import re
     if (not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", RECOVERY_SMTP_HOST)
             or not RECOVERY_SMTP_USERNAME or not RECOVERY_SMTP_PASSWORD
             or not re.fullmatch(r"[^\s<>@]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", RECOVERY_MAIL_FROM)
             or any("\r" in v or "\n" in v for v in (RECOVERY_SMTP_USERNAME, RECOVERY_SMTP_PASSWORD, RECOVERY_MAIL_FROM))):
-        raise RuntimeError("Recovery requires a verified SMTPS host, credentials and sender.")
+        raise RuntimeError("Identity email requires a verified SMTPS host, credentials and sender.")
+
+
+if MFA_ENROLLMENT_ENABLED or MFA_KEY:
+    from cryptography.fernet import Fernet
+    try:
+        Fernet(MFA_KEY.encode("ascii"))
+    except (ValueError, UnicodeError):
+        raise RuntimeError("MFA requires a valid, separately protected Fernet key.") from None

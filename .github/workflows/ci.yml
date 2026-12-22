@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: ubaidhabib0/devguard-ai-database
-          ref: 38dc717eb6d7439fad9791cbd309b82eeae242eb
+          ref: 2c200f14b8ec9d82c3fe0acb0c7666fb6e892b43
           path: migration-source
           persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0

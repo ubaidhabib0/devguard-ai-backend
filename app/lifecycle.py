@@ -78,25 +78,28 @@ def confirm_password(user, password):
         raise HTTPException(403, "The current password is incorrect.")
 
 
-def send_recovery_email(recipient, code):
+def send_identity_email(recipient, subject, body):
     """Deliver only through configured certificate-verified implicit TLS."""
-    message = EmailMessage()
-    message["From"] = RECOVERY_MAIL_FROM
-    message["To"] = recipient
-    message["Subject"] = "DevGuard AI password recovery"
-    message.set_content(
-        "A DevGuard AI password reset was requested for this address.\n\n"
-        f"Enter this one-time code in the app within 15 minutes:\n{code}\n\n"
-        "If you did not request this, ignore this email. Do not share the code."
-    )
     try:
+        message = EmailMessage()
+        message["From"] = RECOVERY_MAIL_FROM
+        message["To"] = recipient
+        message["Subject"] = subject
+        message.set_content(body)
         context = ssl.create_default_context()
         with smtplib.SMTP_SSL(RECOVERY_SMTP_HOST, 465, context=context, timeout=10) as smtp:
             smtp.login(RECOVERY_SMTP_USERNAME, RECOVERY_SMTP_PASSWORD)
             smtp.send_message(message)
     except Exception as error:
         # Never log addresses, codes, message bodies, passwords or provider details.
-        log.warning("Recovery delivery failed: %s", type(error).__name__)
+        log.warning("Identity email delivery failed: %s", type(error).__name__)
+
+
+def send_recovery_email(recipient, code):
+    send_identity_email(recipient, "DevGuard AI password recovery",
+        "A DevGuard AI password reset was requested for this address.\n\n"
+        f"Enter this one-time code in the app within 15 minutes:\n{code}\n\n"
+        "If you did not request this, ignore this email. Do not share the code.")
 
 
 @router.post("/password/recovery/start", status_code=202)

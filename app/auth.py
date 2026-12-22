@@ -26,6 +26,7 @@ DUMMY = bcrypt.hashpw(b"devguard-timing-placeholder", bcrypt.gensalt(rounds=12))
 class Login(BaseModel):
     email: EmailStr = Field(max_length=254)
     password: str = Field(min_length=1, max_length=128)
+    mfa_code: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class Registration(Login):
@@ -98,7 +99,7 @@ def profile(user):
         "id": user.id, "name": user.name, "email": user.email, "role": user.role, "subscription_tier": tier,
         "scans_used": user.scans_used if utc_now() < reset else 0,
         "scan_limit": allowance_for(tier), "quota_resets_at": reset, "pro_until": user.pro_until,
-        "billing_customer": bool(user.stripe_customer),
+        "billing_customer": bool(user.stripe_customer), "email_verified": user.email_verified_at is not None,
     }
 
 
@@ -117,6 +118,8 @@ def authenticate(payload, db):
     valid = bcrypt.checkpw(password_input(payload.password), encoded)
     if not user or not valid:
         raise HTTPException(401, "Email or password is incorrect.")
+    from .identity import enforce_mfa
+    enforce_mfa(db, user, payload.mfa_code)
     return user
 
 

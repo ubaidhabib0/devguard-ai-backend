@@ -4,7 +4,7 @@
 
 FastAPI serves the API and processes queued assessments for project source, website configuration, and suspicious URLs. It writes findings and account data to PostgreSQL.
 
-1. Provision PostgreSQL 18 and run `alembic upgrade head` from `devguard-ai-database` with the migration-owner connection. Release 1.2 requires migration `0003` (owned billing records and payment ledger) before the new API is deployed; migration `0002` preserves session revocation. This candidate additionally requires migration `0004` for password recovery and reviewed closure.
+1. Provision PostgreSQL 18 and run `alembic upgrade head` from `devguard-ai-database` with the migration-owner connection. Release 1.2 requires migration `0003` (owned billing records and payment ledger) before the new API is deployed; migration `0002` preserves session revocation. This candidate requires migrations `0004` for password recovery and reviewed closure, and `0005` for identity verification and MFA.
 2. Deploy this service using its Dockerfile or Python 3.12. The container listens on `PORT` when set and otherwise uses port 8000.
 3. Set `BACKEND_URL` to this service’s origin in the frontend’s build environment.
 
@@ -74,7 +74,7 @@ See [the billing setup guide](docs/BILLING_SETUP.md) for `SAFEPAY_ENV`, merchant
 
 The legacy Stripe integration remains an optional selection with `BILLING_PROVIDER=stripe`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, and `STRIPE_PRICE_YEARLY`. Its webhook is `/api/v1/billing/webhook`; Safepay uses `/api/v1/billing/webhook/safepay`. Customer Portal requires a stored Stripe customer and API key. Do not switch providers or test/live keys on a database with existing subscriptions without a migration plan.
 
-Reputation checks remain visibly unavailable without a configured provider. Local phishing heuristics can find suspicious indicators; a low-risk or unmatched result does not certify a URL as safe. Project checks inspect source and supplied coverage reports without executing uploaded code. The candidate implements opt-in email recovery and durable reviewed account closure; see [account lifecycle setup](docs/ACCOUNT_LIFECYCLE.md). Actual email delivery, email verification and MFA remain release gates.
+Reputation checks remain visibly unavailable without a configured provider. Local phishing heuristics can find suspicious indicators; a low-risk or unmatched result does not certify a URL as safe. Project checks inspect source and supplied coverage reports without executing uploaded code. The candidate implements opt-in email recovery and durable reviewed account closure; see [account lifecycle setup](docs/ACCOUNT_LIFECYCLE.md). Opt-in email verification and authenticator MFA are implemented; actual SMTP delivery, key backup and physical authenticator acceptance remain release gates. See [identity security](docs/IDENTITY_SECURITY.md).
 
 ## Validation and dependency updates
 

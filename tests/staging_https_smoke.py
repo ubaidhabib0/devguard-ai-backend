@@ -3,7 +3,9 @@
 This is a TLS integration check, not an internet deployment. Never point it at
 a production database or a tunnel to real customer data.
 """
+import base64
 import json
+import pyotp
 import os
 from pathlib import Path
 import secrets
@@ -44,12 +46,14 @@ def main():
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         origin = f"https://127.0.0.1:{port}"
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("SAFEPAY_", "STRIPE_", "SHIELD_", "RECOVERY_"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SAFEPAY_", "STRIPE_", "SHIELD_", "RECOVERY_", "DEVGUARD_MFA_"))}
         env.update(DEVGUARD_ENV="staging", DATABASE_URL=database, PUBLIC_ORIGIN=origin,
                    JWT_SECRET=secrets.token_urlsafe(48), BILLING_PROVIDER="unconfigured",
                    WEB_RISK_API_KEY="", SAFEPAY_LIVE_ENABLED="false",
                    DEVGUARD_ACCOUNT_DELETION_ENABLED="true", DEVGUARD_CLOSURE_REQUESTS_ENABLED="true",
-                   DEVGUARD_RECOVERY_ENABLED="false")
+                   DEVGUARD_RECOVERY_ENABLED="false", DEVGUARD_EMAIL_VERIFICATION_ENABLED="false",
+                   DEVGUARD_MFA_ENROLLMENT_ENABLED="true",
+                   DEVGUARD_MFA_KEY=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
         # Verify the generated test certificate by trust and hostname, without
         # disabling TLS verification or redirecting requests.
         context = ssl.create_default_context(cafile=str(certificate))
@@ -111,11 +115,24 @@ def main():
                 assert request("/auth/closure-request", method="POST", token=token,
                                data={"current_password": credentials["password"], "confirmation": "WITHDRAW"})[0]["status"] == "withdrawn"
                 request("/auth/password/recovery/start", method="POST", data={"email": credentials["email"]}, expected=503)
+                identity, _ = request("/auth/identity", token=token)
+                assert identity["mfa_enrollment_available"] and not identity["email_verified"]
+                request("/auth/email/start", method="POST", token=token, data={}, expected=503)
+                setup, _ = request("/auth/mfa/start", method="POST", token=token, data={"current_password":credentials["password"]})
+                code = pyotp.TOTP(setup["secret"]).now()
+                result, _ = request("/auth/mfa/confirm", method="POST", token=token,
+                                    data={"current_password":credentials["password"], "code":code})
+                request("/auth/me", token=token, expected=401)
+                request("/auth/login", method="POST", data=credentials, expected=428)
+                token = request("/auth/login", method="POST", data={**credentials,"mfa_code":result["backup_codes"][0]})[0]["access_token"]
+                request("/auth/mfa/disable", method="POST", token=token, expected=204,
+                        data={"current_password":credentials["password"],"code":result["backup_codes"][1]})
+                token = request("/auth/login", method="POST", data=credentials)[0]["access_token"]
                 request("/auth/delete-account", method="POST", token=token, expected=204,
                         data={"current_password": credentials["password"], "confirmation": "DELETE"})
                 request("/auth/me", token=token, expected=401)
                 request("/auth/login", method="POST", data=credentials, expected=401)
-                print("PASS: migrated isolated PostgreSQL, verified TLS, staging environment proof, secure cookie, disabled checkout, bearer, closure, disabled recovery and deletion.", flush=True)
+                print("PASS: migrated isolated PostgreSQL, verified TLS, staging environment proof, secure cookie, disabled checkout, bearer, closure, disabled recovery, MFA and deletion.", flush=True)
             finally:
                 server.terminate()
                 try:
