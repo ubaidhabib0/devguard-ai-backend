@@ -44,11 +44,12 @@ def main():
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         origin = f"https://127.0.0.1:{port}"
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("SAFEPAY_", "STRIPE_", "SHIELD_"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SAFEPAY_", "STRIPE_", "SHIELD_", "RECOVERY_"))}
         env.update(DEVGUARD_ENV="staging", DATABASE_URL=database, PUBLIC_ORIGIN=origin,
                    JWT_SECRET=secrets.token_urlsafe(48), BILLING_PROVIDER="unconfigured",
                    WEB_RISK_API_KEY="", SAFEPAY_LIVE_ENABLED="false",
-                   DEVGUARD_ACCOUNT_DELETION_ENABLED="true")
+                   DEVGUARD_ACCOUNT_DELETION_ENABLED="true", DEVGUARD_CLOSURE_REQUESTS_ENABLED="true",
+                   DEVGUARD_RECOVERY_ENABLED="false")
         # Verify the generated test certificate by trust and hostname, without
         # disabling TLS verification or redirecting requests.
         context = ssl.create_default_context(cafile=str(certificate))
@@ -104,11 +105,17 @@ def main():
                 billing, _ = request("/billing/configuration", token=token)
                 assert billing["provider"] == "unconfigured" and billing["checkout_enabled"] is False
                 request("/billing/checkout?term=monthly", method="POST", token=token, expected=503)
+                assert request("/auth/closure-request", token=token)[0]["status"] == "none"
+                assert request("/auth/closure-request", method="POST", token=token,
+                               data={"current_password": credentials["password"], "confirmation": "REQUEST"})[0]["status"] == "pending"
+                assert request("/auth/closure-request", method="POST", token=token,
+                               data={"current_password": credentials["password"], "confirmation": "WITHDRAW"})[0]["status"] == "withdrawn"
+                request("/auth/password/recovery/start", method="POST", data={"email": credentials["email"]}, expected=503)
                 request("/auth/delete-account", method="POST", token=token, expected=204,
                         data={"current_password": credentials["password"], "confirmation": "DELETE"})
                 request("/auth/me", token=token, expected=401)
                 request("/auth/login", method="POST", data=credentials, expected=401)
-                print("PASS: migrated isolated PostgreSQL, verified TLS, staging environment proof, secure cookie, disabled checkout, bearer and deletion.", flush=True)
+                print("PASS: migrated isolated PostgreSQL, verified TLS, staging environment proof, secure cookie, disabled checkout, bearer, closure, disabled recovery and deletion.", flush=True)
             finally:
                 server.terminate()
                 try:

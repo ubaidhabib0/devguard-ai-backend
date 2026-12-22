@@ -1,0 +1,3 @@
+# Independently parse generated PDFs in CI; not installed in the runtime image.
+pypdf>=7.4,<8
+coverage>=7,<8

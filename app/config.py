@@ -62,3 +62,26 @@ ACCOUNT_DELETION_ENABLED = os.environ.get("DEVGUARD_ACCOUNT_DELETION_ENABLED", "
 if ACCOUNT_DELETION_ENABLED not in {"true", "false"}:
     raise RuntimeError("DEVGUARD_ACCOUNT_DELETION_ENABLED must be true or false.")
 ACCOUNT_DELETION_ENABLED = ACCOUNT_DELETION_ENABLED == "true"
+
+# Lifecycle integrations require explicit operator approval and verified
+# delivery credentials. No recovery code is returned to an HTTP client.
+def enabled_flag(name):
+    value = os.environ.get(name, "false").strip().lower()
+    if value not in {"true", "false"}:
+        raise RuntimeError(f"{name} must be true or false.")
+    return value == "true"
+
+
+RECOVERY_ENABLED = enabled_flag("DEVGUARD_RECOVERY_ENABLED")
+CLOSURE_REQUESTS_ENABLED = enabled_flag("DEVGUARD_CLOSURE_REQUESTS_ENABLED")
+RECOVERY_SMTP_HOST = os.environ.get("RECOVERY_SMTP_HOST", "")
+RECOVERY_SMTP_USERNAME = os.environ.get("RECOVERY_SMTP_USERNAME", "")
+RECOVERY_SMTP_PASSWORD = os.environ.get("RECOVERY_SMTP_PASSWORD", "")
+RECOVERY_MAIL_FROM = os.environ.get("RECOVERY_MAIL_FROM", "")
+if RECOVERY_ENABLED:
+    import re
+    if (not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", RECOVERY_SMTP_HOST)
+            or not RECOVERY_SMTP_USERNAME or not RECOVERY_SMTP_PASSWORD
+            or not re.fullmatch(r"[^\s<>@]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", RECOVERY_MAIL_FROM)
+            or any("\r" in v or "\n" in v for v in (RECOVERY_SMTP_USERNAME, RECOVERY_SMTP_PASSWORD, RECOVERY_MAIL_FROM))):
+        raise RuntimeError("Recovery requires a verified SMTPS host, credentials and sender.")
