@@ -10,8 +10,8 @@ merchant sandbox; that must be separately provisioned and reviewed.
 
 1. Provision an isolated PostgreSQL 18 database named `devguard_staging` (or a
    dedicated name beginning with that prefix). Use separate owner and runtime
-   accounts. Apply the pinned database repository migration through 0003
-   using the migration role, then grant the documented runtime privileges.
+   accounts. Apply the pinned database repository migration through 0005
+   using the migration role, then grant the documented runtime privileges. The pinned migration revision is `2c200f14b8ec9d82c3fe0acb0c7666fb6e892b43`; verify Alembic head explicitly before starting the API.
 2. Deploy the approved backend candidate revision in a new service, using
    the existing Dockerfile and a dedicated HTTPS domain. Do not point the
    production service, web frontend or any production domain to it.
@@ -27,6 +27,11 @@ merchant sandbox; that must be separately provisioned and reviewed.
 | BILLING_PROVIDER | unconfigured |
 | SAFEPAY_LIVE_ENABLED | false |
 | DEVGUARD_ACCOUNT_DELETION_ENABLED | true for synthetic staging tests only |
+| DEVGUARD_CLOSURE_REQUESTS_ENABLED | true for synthetic staging tests only |
+| DEVGUARD_MFA_ENROLLMENT_ENABLED | true for staging authenticator acceptance |
+| DEVGUARD_MFA_KEY | Fresh protected Fernet key; back up separately from the database |
+| DEVGUARD_RECOVERY_ENABLED | false until approved controlled mailbox and SMTPS delivery |
+| DEVGUARD_EMAIL_VERIFICATION_ENABLED | false until approved controlled mailbox and SMTPS delivery |
 | Other payment and external reputation secrets | unset |
 
 Database naming and distinct known origins are guardrails, not a substitute
@@ -52,13 +57,12 @@ account, owned assessment records and sessions are removed. Local exported
 PDFs are not touched. Requests fail if the account has a Stripe customer,
 any billing subscription record, Pro history, administrative access or an
 active scan. These accounts require reviewed closure with payment cancellation
-and retention handling; that process, support channel and policy are not
-implemented. Backups and provider records are not immediately removed.
+and retention handling; durable reviewed closure requests and admin review actions are implemented, but actual operator handling, cancellation, support channel and retention policy must be approved. Backups and provider records are not immediately removed.
 Do not enable the feature in production until the operator approves these
 procedures and the privacy notice.
 
 CI creates a separate disposable staging PostgreSQL database, applies
 migrations, generates a temporary local TLS certificate, and uses ordinary
 certificate and hostname verification to check readiness, environment proof,
-secure session cookie, disabled checkout and deletion. It never deploys to
-an external service. Native device testing remains a separate release gate.
+secure session cookie, disabled checkout, reviewed closure, authenticator MFA enrollment and revocation, and eligible deletion. It never deploys to
+an external service. The automated suite also tests local certificate-verified SMTP and rejects a hostname mismatch. Native device testing and delivery to a real, controlled mailbox remain separate release gates. See [identity security](IDENTITY_SECURITY.md).
