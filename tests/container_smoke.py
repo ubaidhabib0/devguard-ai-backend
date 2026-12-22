@@ -42,7 +42,8 @@ def main():
         try:
             if request("/health") == {"status":"ok"}:
                 break
-        except (URLError, AssertionError, TimeoutError):
+        except (URLError, ConnectionError, TimeoutError, AssertionError):
+            # Docker can accept the mapped port before the application listens.
             time.sleep(.3)
     else:
         raise RuntimeError("Disposable container never became ready.")
