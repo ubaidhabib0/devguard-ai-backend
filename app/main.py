@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import assessments, auth, billing
 from .archive import ScanError
-from .config import PRODUCTION
+from .config import ENVIRONMENT, SECURE_TRANSPORT, STAGING
 from .db import Session
 from .queue import process_one
 
@@ -85,7 +85,7 @@ def security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
-    if PRODUCTION:
+    if SECURE_TRANSPORT:
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
     return response
 
@@ -93,7 +93,7 @@ def security_headers(response):
 @app.middleware("http")
 async def guard(request: Request, call_next):
     path = request.url.path.rstrip("/")
-    limits = {"/api/v1/auth/register": 8, "/api/v1/auth/login": 20, "/api/v1/auth/session/login": 20, "/api/v1/auth/shield/login": 8, "/api/v1/auth/password": 5, "/api/v1/auth/native/logout-all": 20}
+    limits = {"/api/v1/auth/register": 8, "/api/v1/auth/login": 20, "/api/v1/auth/session/login": 20, "/api/v1/auth/shield/login": 8, "/api/v1/auth/password": 5, "/api/v1/auth/delete-account": 5, "/api/v1/auth/native/logout-all": 20}
     if request.method == "POST" and (path in limits or path.startswith("/api/v1/assessments/") or path in {"/api/v1/billing/checkout", "/api/v1/billing/portal", "/api/v1/billing/sync", "/api/v1/billing/cancel"}):
         key = (request.client.host if request.client else "unknown", path)
         now = time.monotonic()
@@ -132,6 +132,13 @@ async def invalid_scan(_: Request, error: ScanError):
 @app.get("/")
 def root():
     return {"service": "DevGuard AI", "docs": "/docs"}
+
+
+@app.get("/api/v1/environment")
+def environment():
+    # A staging client checks this before transmitting any account data.
+    # No credentials, build metadata, host names or database names are exposed.
+    return {"environment": ENVIRONMENT, "payments_disabled": STAGING}
 
 
 @app.get("/health")

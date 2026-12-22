@@ -33,7 +33,7 @@ New phishing assessments retain only the normalized origin (scheme, host and por
 
 ## Authentication and request protection
 
-Browser authentication uses HttpOnly, SameSite=Lax cookies, with Secure enabled in production. Cookie-authenticated changes require an exact match to `PUBLIC_ORIGIN`. Bearer tokens are available for API clients and expire after eight hours. Sign-out now invalidates **all existing sessions and bearer tokens for that account** in the database, including copied cookies. Tokens issued before release 1.1 are rejected; existing users must sign in again after the deployment. Sign-out with an already expired or revoked session still clears the cookie.
+Browser authentication uses HttpOnly, SameSite=Lax cookies, with Secure enabled in staging and production. Cookie-authenticated changes require an exact match to `PUBLIC_ORIGIN`. Bearer tokens are available for API clients and expire after eight hours. Sign-out now invalidates **all existing sessions and bearer tokens for that account** in the database, including copied cookies. Tokens issued before release 1.1 are rejected; existing users must sign in again after the deployment. Sign-out with an already expired or revoked session still clears the cookie.
 
 Assessment history and PDF downloads are restricted to the authenticated owner. Account scan quotas are enforced atomically in PostgreSQL. Request bodies, active jobs per user, uploaded archives, scanner responses, and report findings are bounded. Invalid request data returns a generic HTTP 422 detail without reflecting rejected credentials or scan inputs.
 
@@ -54,6 +54,15 @@ again after success; no password or session secret is logged or returned.
 This is not email verification, password recovery, or account deletion.
 No schema migration is needed. Keep this candidate out of production until
 the independent staging and release gates pass.
+
+## Isolated staging and account deletion
+
+See [the staging setup](docs/STAGING_SETUP.md) for the dedicated database and
+HTTPS deployment, environment proof, disabled payment configuration, and
+synthetic deletion tests. Account deletion is disabled by default and gated
+by an explicit operator feature flag. Only eligible unbilled accounts can
+self-delete; billing-linked or administrative accounts require a reviewed
+closure process. No production deployment is implied.
 
 ## Optional services
 

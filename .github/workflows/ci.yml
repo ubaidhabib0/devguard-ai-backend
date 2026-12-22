@@ -72,3 +72,24 @@ jobs:
         env:
           DEVGUARD_TEST_DATABASE_URL: postgresql+psycopg://devguard:ci_test_only@127.0.0.1:5432/devguard_test
         run: python -m unittest discover -s tests -v
+      - name: Prepare a separate disposable staging database
+        env:
+          CI_POSTGRES_ADMIN: postgresql://devguard:ci_test_only@127.0.0.1:5432/postgres
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["CI_POSTGRES_ADMIN"], autocommit=True) as connection:
+              connection.execute("CREATE DATABASE devguard_staging_ci")
+          PY
+      - name: Apply migrations to the staging TLS test database
+        working-directory: migration-source
+        env:
+          DATABASE_URL: postgresql+psycopg://devguard:ci_test_only@127.0.0.1:5432/devguard_staging_ci
+        run: |
+          "$RUNNER_TEMP/devguard-migration-venv/bin/python" -m alembic upgrade head
+          "$RUNNER_TEMP/devguard-migration-venv/bin/python" -m alembic current --check-heads
+      - name: Verify staging over real certificate-checked TLS
+        env:
+          DEVGUARD_STAGING_TEST_DATABASE_URL: postgresql+psycopg://devguard:ci_test_only@127.0.0.1:5432/devguard_staging_ci
+        run: python tests/staging_https_smoke.py

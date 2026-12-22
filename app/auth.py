@@ -1,6 +1,7 @@
 from datetime import timedelta
 from hashlib import sha256
 from uuid import UUID
+from typing import Literal
 
 import bcrypt
 import jwt
@@ -10,8 +11,8 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .config import FREE_ALLOWANCE, JWT_SECRET, PRODUCTION, PRO_ALLOWANCE, PUBLIC_ORIGIN
-from .db import User, effective_tier, session_dependency, utc, utc_now
+from .config import ACCOUNT_DELETION_ENABLED, FREE_ALLOWANCE, JWT_SECRET, SECURE_TRANSPORT, PRO_ALLOWANCE, PUBLIC_ORIGIN
+from .db import Assessment, BillingSubscription, User, effective_tier, session_dependency, utc, utc_now
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 COOKIE = "devguard_session"
@@ -35,6 +36,11 @@ class Registration(Login):
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=12, max_length=128)
+
+
+class AccountDeletion(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    confirmation: Literal["DELETE"]
 
 
 def require_origin(request):
@@ -115,7 +121,7 @@ def authenticate(payload, db):
 
 
 def set_session(response, user):
-    response.set_cookie(COOKIE, issue_token(user), max_age=TOKEN_SECONDS, httponly=True, secure=PRODUCTION, samesite="lax", path="/api")
+    response.set_cookie(COOKIE, issue_token(user), max_age=TOKEN_SECONDS, httponly=True, secure=SECURE_TRANSPORT, samesite="lax", path="/api")
     return profile(user)
 
 
@@ -163,7 +169,7 @@ def login_session(payload: Login, request: Request, response: Response, db: Sess
 def logout_session(request: Request, response: Response, db: Session = Depends(session_dependency)):
     require_origin(request)
     revoke_sessions(request, db)
-    response.delete_cookie(COOKIE, path="/api", secure=PRODUCTION, httponly=True, samesite="lax")
+    response.delete_cookie(COOKIE, path="/api", secure=SECURE_TRANSPORT, httponly=True, samesite="lax")
 
 
 def revoke_sessions(request, db):
@@ -213,7 +219,42 @@ def change_password(payload: PasswordChange, request: Request, response: Respons
         db.rollback()
         raise HTTPException(409, "Your session changed. Sign in again and retry.")
     db.commit()
-    response.delete_cookie(COOKIE, path="/api", secure=PRODUCTION, httponly=True, samesite="lax")
+    response.delete_cookie(COOKIE, path="/api", secure=SECURE_TRANSPORT, httponly=True, samesite="lax")
+
+
+@router.post("/delete-account", status_code=204)
+def delete_account(payload: AccountDeletion, request: Request, response: Response,
+                   user: User = Depends(resolve_user), db: Session = Depends(session_dependency)):
+    if "origin" in request.headers or COOKIE in request.cookies:
+        require_origin(request)
+    if not ACCOUNT_DELETION_ENABLED:
+        raise HTTPException(503, "Account deletion is not enabled. Contact the service operator.")
+    if not bcrypt.checkpw(password_input(payload.current_password), user.password_hash.encode()):
+        raise HTTPException(403, "The current password is incorrect.")
+    # Acquire the same user row lock used by checkout and quota consumption.
+    # A guarded write also serializes SQLite test transactions. A stale
+    # credential cannot close a newly changed account.
+    locked = db.execute(update(User).where(User.id == user.id, User.auth_version == user.auth_version)
+                        .values(auth_version=User.auth_version + 1))
+    if locked.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Your session changed. Sign in again and retry.")
+    db.refresh(user)
+    linked = db.scalar(select(BillingSubscription.id).where(BillingSubscription.user_id == user.id).limit(1))
+    if (user.role != "user" or user.subscription_tier != "free" or user.pro_until is not None
+            or user.stripe_customer is not None or linked is not None):
+        db.rollback()
+        raise HTTPException(409, "This account requires an operator-reviewed closure to preserve billing or administrative records.")
+    active = db.scalar(select(Assessment.id).where(
+        Assessment.user_id == user.id, Assessment.status.in_(("pending", "processing"))).limit(1))
+    if active is not None:
+        db.rollback()
+        raise HTTPException(409, "Wait for active assessments to finish before deleting your account.")
+    # Foreign keys cascade existing owned assessments, but the billing guard
+    # above prevents any payment records from being removed.
+    db.delete(user)
+    db.commit()
+    response.delete_cookie(COOKIE, path="/api", secure=SECURE_TRANSPORT, httponly=True, samesite="lax")
 
 
 @router.get("/me")

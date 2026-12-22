@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from app.auth import COOKIE
 from app.config import JWT_SECRET
-from app.db import Assessment, Base, Session, User, utc_now
+from app.db import Assessment, Base, BillingSubscription, Session, User, utc_now
 from app.main import requests_by_route
 from app.queue import process_one
 from app.archive import ScanError
@@ -116,6 +116,72 @@ class AuthenticationSecurityTests(unittest.TestCase):
         self.assertIn("Max-Age=0", response.headers["set-cookie"])
         self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 401)
 
+    @patch("app.auth.ACCOUNT_DELETION_ENABLED", True)
+    def test_delete_unbilled_account_requires_confirmation_and_removes_only_owned_data(self):
+        owner = self.register()["id"]
+        copied = self.client.cookies.get(COOKIE)
+        with Session() as db:
+            other = User(name="Other account", email=f"other-{uuid4().hex}@example.org", password_hash="unused")
+            db.add(other)
+            db.flush()
+            mine = Assessment(user_id=owner, source_type="zip", project_name="owned", source_reference="fixture.zip", status="completed")
+            theirs = Assessment(user_id=other.id, source_type="zip", project_name="other", source_reference="other.zip", status="completed")
+            db.add_all([mine, theirs])
+            db.commit()
+            mine_id, their_id = mine.id, theirs.id
+        route = "/api/v1/auth/delete-account"
+        data = {"current_password": self.credentials["password"], "confirmation": "DELETE"}
+        self.assertEqual(self.client.post(route, json=data).status_code, 403)
+        self.assertEqual(self.client.post(route, headers=self.origin, json={**data, "confirmation": "cancel"}).status_code, 422)
+        self.assertEqual(self.client.post(route, headers=self.origin, json={**data, "current_password": "wrong"}).status_code, 403)
+        self.assertEqual(self.client.post(route, headers=self.origin, json=data).status_code, 204)
+        self.assertEqual(self.client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {copied}"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/v1/auth/login", json=self.credentials).status_code, 401)
+        with Session() as db:
+            self.assertIsNone(db.get(User, owner))
+            self.assertIsNone(db.get(Assessment, mine_id))
+            self.assertIsNotNone(db.get(Assessment, their_id))
+
+    @patch("app.auth.ACCOUNT_DELETION_ENABLED", True)
+    def test_deletion_preserves_billing_active_scans_and_scope_boundary(self):
+        owner = self.register()["id"]
+        route = "/api/v1/auth/delete-account"
+        data = {"current_password": self.credentials["password"], "confirmation": "DELETE"}
+        with TestClient(app) as native:
+            scoped = native.post("/api/v1/auth/shield/login", json=self.credentials).json()["access_token"]
+            self.assertEqual(native.post(route, json=data, headers={"Authorization": f"Bearer {scoped}"}).status_code, 403)
+        with Session() as db:
+            scan = Assessment(user_id=owner, source_type="zip", project_name="active", source_reference="fixture.zip", status="pending")
+            db.add(scan)
+            db.commit()
+            scan_id = scan.id
+        self.assertEqual(self.client.post(route, headers=self.origin, json=data).status_code, 409)
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 200)
+        with Session() as db:
+            db.get(Assessment, scan_id).status = "failed"
+            billing = BillingSubscription(user_id=owner, provider="safepay", environment="sandbox", plan_id="plan_fixture", term="monthly", unit_amount=599, currency="USD", status="cancelled")
+            db.add(billing)
+            db.commit()
+            billing_id = billing.id
+        self.assertEqual(self.client.post(route, headers=self.origin, json=data).status_code, 409)
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 200)
+        with Session() as db:
+            self.assertIsNotNone(db.get(User, owner))
+            self.assertIsNotNone(db.get(BillingSubscription, billing_id))
+
+    @patch("app.auth.ACCOUNT_DELETION_ENABLED", False)
+    def test_deletion_disabled_by_default_and_environment_marker(self):
+        self.register()
+        data = {"current_password": self.credentials["password"], "confirmation": "DELETE"}
+        self.assertEqual(self.client.post("/api/v1/auth/delete-account", headers=self.origin, json=data).status_code, 503)
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/environment").json(), {"environment": "test", "payments_disabled": False})
+        with patch("app.main.ENVIRONMENT", "staging"), patch("app.main.STAGING", True), patch("app.main.SECURE_TRANSPORT", True):
+            proof = self.client.get("/api/v1/environment")
+            self.assertEqual(proof.json(), {"environment": "staging", "payments_disabled": True})
+            self.assertEqual(proof.headers["strict-transport-security"], "max-age=31536000")
+            self.assertEqual(proof.headers["cache-control"], "no-store")
+
     def test_password_change_rate_and_body_limits(self):
         self.register()
         route = "/api/v1/auth/password"
@@ -174,7 +240,7 @@ class AuthenticationSecurityTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 200)
 
     def test_production_session_cookie_flags(self):
-        with patch("app.auth.PRODUCTION", True):
+        with patch("app.auth.SECURE_TRANSPORT", True):
             response = self.client.post("/api/v1/auth/register", headers=self.origin,
                                         json={"name": "Cookie Reviewer", **self.credentials})
         self.assertEqual(response.status_code, 201, response.text)
@@ -313,6 +379,23 @@ class ProductionConfigurationTests(unittest.TestCase):
                        {"DATABASE_URL": "sqlite:///./test.db"}, {"DEVGUARD_ENV": "prodution"}):
             with self.subTest(values=values):
                 self.assertNotEqual(self.config_process(**values).returncode, 0)
+
+
+    def test_staging_rejects_production_origins_databases_and_payment_credentials(self):
+        base = {"DEVGUARD_ENV": "staging", "DATABASE_URL": "postgresql+psycopg://test:unused@localhost/devguard_staging",
+                "PUBLIC_ORIGIN": "https://devguard-staging.example.org", "BILLING_PROVIDER": "unconfigured",
+                "STRIPE_SECRET_KEY": "", "STRIPE_WEBHOOK_SECRET": "", "STRIPE_PRICE_MONTHLY": "", "STRIPE_PRICE_YEARLY": "",
+                "SAFEPAY_ENV": "", "SAFEPAY_SECRET_KEY": "", "SAFEPAY_WEBHOOK_SECRET": "", "SAFEPAY_LIVE_ENABLED": "false",
+                "SAFEPAY_PLAN_MONTHLY": "", "SAFEPAY_PLAN_YEARLY": "", "WEB_RISK_API_KEY": ""}
+        self.assertEqual(self.config_process(**base).returncode, 0)
+        for values in (
+            {"JWT_SECRET": ""}, {"DATABASE_URL": "postgresql+psycopg://test:unused@localhost/devguard"},
+            {"PUBLIC_ORIGIN": "https://devguard-ai-backend-ylat.onrender.com"},
+            {"PUBLIC_ORIGIN": "http://devguard-staging.example.org"}, {"BILLING_PROVIDER": "safepay"},
+            {"SAFEPAY_LIVE_ENABLED": "true"}, {"STRIPE_SECRET_KEY": "test-fixture"}, {"WEB_RISK_API_KEY": "test-fixture"},
+        ):
+            with self.subTest(values=values):
+                self.assertNotEqual(self.config_process(**{**base, **values}).returncode, 0)
 
 
 if __name__ == "__main__":
