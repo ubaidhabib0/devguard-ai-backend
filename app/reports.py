@@ -1,23 +1,12 @@
-from io import BytesIO
-from html import escape
-
-from reportlab.lib import colors
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+from .pdf_text import render_text_report
 
 
 def export_report(assessment):
-    buffer = BytesIO()
-    doc = SimpleDocTemplate(buffer, title="DevGuard AI Assessment", author="DevGuard AI")
-    styles = getSampleStyleSheet()
-    styles["Heading1"].textColor = colors.HexColor("#1d5a43")
     result = assessment.results
     story = []
 
     def add(value, style="BodyText"):
-        safe = "".join(char for char in str(value) if ord(char) >= 32 or char in "\n\t")
-        story.append(Paragraph(escape(safe), styles[style]))
-        story.append(Spacer(1, 5))
+        story.append((value, style))
 
     add("DevGuard AI Assessment", "Heading1")
     add(assessment.project_name, "Heading2")
@@ -65,5 +54,4 @@ def export_report(assessment):
             add(item["location"])
         add(item["evidence"])
         add(item["recommendation"])
-    doc.build(story)
-    return buffer.getvalue()
+    return render_text_report(story)
