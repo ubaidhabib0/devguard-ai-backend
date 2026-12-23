@@ -7,6 +7,7 @@ from .archive import ScanError
 from .db import Assessment, Session, identifier, utc_now
 from .project import github_archive, project_scan
 from .website import phishing_scan, website_scan
+from . import shield_client
 
 log = logging.getLogger(__name__)
 
@@ -14,6 +15,9 @@ log = logging.getLogger(__name__)
 def run_job(kind, source, options, archive, progress):
     if kind == "phishing":
         progress(55)
+        if shield_client.enabled():
+            # Do not silently fall back to a different verdict when Shield is unavailable.
+            return shield_client.scan(source, options)
         return phishing_scan(options.get("analysis_url", source), options["flags"], options["reputation"])
     if kind == "website":
         progress(35)

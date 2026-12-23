@@ -117,3 +117,28 @@ flowchart LR
 5. Keep dynamic website/API checks scoped to systems the user is authorized to test. Preserve sandbox-only billing validation and all signature, replay and entitlement controls.
 
 The future Flutter client must integrate with the existing DevGuard API, not create a separate identity database. No native stores, signing, service-to-service authentication, or migrated threat functionality are implied by this plan.
+
+### Optional Shield v1 client (staged, not activated)
+
+The worker can use the Shield service contract for **new** phishing jobs by setting
+`SHIELD_PHISHING_ENABLED=true` on the backend after both staging deployments are verified.
+The default is false and preserves the original scanner. Historical reports, quota,
+authorization, queue retention, billing, and the other assessment kinds are unchanged.
+Configure `SHIELD_API_ORIGIN` as the trusted HTTPS Shield API origin and provision a
+dedicated random `SHIELD_DEVGUARD_SERVICE_KEY` in both backend secret stores only.
+The two service keys must match; do not reuse any JWT, account credential, or user
+bearer token. Do not expose this key to the frontend or mobile application.
+
+The client transmits only the normalized origin without explicit reputation consent.
+An eligible consented URL may include its path/query, with fragments and embedded
+credentials removed. The credential-warning flag is preserved independently. The
+client checks the v1 contract, returned target, bounded JSON shape, and provider
+states; it does not follow redirects, use environment proxies, or retry requests.
+When enabled, a remote error fails the assessment and never silently substitutes
+a local or safe verdict. The queue retains its existing cleanup behavior.
+
+Before enabling: verify the actual deployed Shield revision and server-side
+credential rotation, synthetic parity, PostgreSQL and Redis integration, CORS,
+report rendering, failure and rate limits; test the switch on disposable staging
+accounts. Rollback is to set `SHIELD_PHISHING_ENABLED=false` and redeploy the backend.
+Do not retire the old checker until compatibility and live validation are confirmed.
