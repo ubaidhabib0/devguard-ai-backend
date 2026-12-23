@@ -120,11 +120,22 @@ def main():
         completed("/assessments/website", {"url": ORIGIN + "/api/v1/health", "authorized": True,
                   "checks": ["transport", "redirects", "headers"]}, a)
         print("PASS: consent enforcement, owned staging website assessment and PDF.", flush=True)
-        completed("/assessments/phishing", {"url": "https://example.invalid/fixture", "reputation": False}, a)
+        phishing_path = completed("/assessments/phishing", {"url": "https://example.invalid/fixture", "reputation": False}, a)
+        report = request(phishing_path, token=token)[0]["results"]
+        assert report["host"] == "example.invalid"
+        assert report["reputation"]["status"] == "skipped"
+        assert report["reputation"]["threat_types"] == []
+        if "engine" in report:
+            assert report["engine"] == "Shield phishing rules v1"
+            assert report["contract_version"] == 1
+            print("PASS: Shield v1 response and reputation opt-out.", flush=True)
+        else:
+            assert "contract_version" not in report
+            print("PASS: local scanner and reputation opt-out. Shield routing unverified.", flush=True)
         assert request("/assessments/overview", token=token)[0]["completed"] == 4
         assert len(request("/assessments?status=completed", token=token)[0]["items"]) == 4
         assert request("/assessments/overview", token=b["token"])[0]["total"] == 0
-        print("PASS: local phishing assessment, PDF, history, filters and dashboard counts.", flush=True)
+        print("PASS: phishing assessment, PDF, history, filters and dashboard counts.", flush=True)
         assert request("/auth/closure-request", token=token)[0]["status"] == "none"
         assert request("/auth/closure-request", "POST", {"current_password": a["password"], "confirmation": "REQUEST"}, token)[0]["status"] == "pending"
         assert request("/auth/closure-request", "POST", {"current_password": a["password"], "confirmation": "WITHDRAW"}, token)[0]["status"] == "withdrawn"
