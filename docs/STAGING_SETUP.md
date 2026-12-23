@@ -30,8 +30,8 @@ merchant sandbox; that must be separately provisioned and reviewed.
 | DEVGUARD_CLOSURE_REQUESTS_ENABLED | true for synthetic staging tests only |
 | DEVGUARD_MFA_ENROLLMENT_ENABLED | true for staging authenticator acceptance |
 | DEVGUARD_MFA_KEY | Fresh protected Fernet key; back up separately from the database |
-| DEVGUARD_RECOVERY_ENABLED | false until approved controlled mailbox and SMTPS delivery |
-| DEVGUARD_EMAIL_VERIFICATION_ENABLED | false until approved controlled mailbox and SMTPS delivery |
+| DEVGUARD_RECOVERY_ENABLED | false until approved controlled mailbox and verified email delivery |
+| DEVGUARD_EMAIL_VERIFICATION_ENABLED | false until approved controlled mailbox and verified email delivery |
 | Other payment and external reputation secrets | unset |
 
 Database naming and distinct known origins are guardrails, not a substitute
@@ -65,7 +65,7 @@ CI creates a separate disposable staging PostgreSQL database, applies
 migrations, generates a temporary local TLS certificate, and uses ordinary
 certificate and hostname verification to check readiness, environment proof,
 secure session cookie, disabled checkout, reviewed closure, authenticator MFA enrollment and revocation, and eligible deletion. It never deploys to
-an external service. The automated suite also tests local certificate-verified SMTP and rejects a hostname mismatch. Native device testing and delivery to a real, controlled mailbox remain separate release gates. See [identity security](IDENTITY_SECURITY.md).
+an external service. The automated suite also tests local certificate-verified SMTP and HTTPS mail submission, rejects redirects and a hostname mismatch, and enforces the staging recipient guard. Native device testing and delivery to a real, controlled mailbox remain separate release gates. See [identity security](IDENTITY_SECURITY.md).
 
 ## Render free staging candidate
 
@@ -91,7 +91,8 @@ settings are involved. No secrets or actual payment configuration belong in
 Git. Keep auto-deploy off; advance staging deliberately after CI passes.
 
 Render free Postgres is temporary and expires after 30 days, with no managed
-backups. Free web services may sleep and block SMTP ports, so real email
-delivery requires separately approved suitable infrastructure. Use synthetic
+backups. Free web services may sleep and block SMTP ports. Select the optional Resend HTTPS
+transport for free staging after verified sender, sending-only key and controlled
+recipient approval; see [identity security](IDENTITY_SECURITY.md). Use synthetic
 accounts, keep email delivery disabled until verified, and never treat this
 free staging environment as a production deployment.

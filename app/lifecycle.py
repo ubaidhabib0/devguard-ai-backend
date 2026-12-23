@@ -4,13 +4,16 @@ from email.message import EmailMessage
 from hashlib import sha256
 import hmac
 import logging
+import json
 import secrets
 import smtplib
 import ssl
+import time
 from typing import Literal
 from uuid import UUID
 
 import bcrypt
+import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select, update
@@ -18,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from .auth import COOKIE, password_input, require_origin, resolve_user
 from .config import (CLOSURE_REQUESTS_ENABLED, RECOVERY_ENABLED, RECOVERY_MAIL_FROM,
+                     IDENTITY_MAIL_PROVIDER, IDENTITY_RESEND_API_KEY, IDENTITY_STAGING_RECIPIENT, STAGING, plain_mailbox,
                      RECOVERY_SMTP_HOST, RECOVERY_SMTP_PASSWORD, RECOVERY_SMTP_USERNAME,
                      SECURE_TRANSPORT)
 from .db import AccountClosureRequest, PasswordRecovery, User, session_dependency, utc, utc_now
@@ -78,9 +82,46 @@ def confirm_password(user, password):
         raise HTTPException(403, "The current password is incorrect.")
 
 
+RESEND_EMAIL_ENDPOINT = "https://api.resend.com/emails"
+
+
+def send_resend_email(recipient, subject, body):
+    # Only the fixed official HTTPS send endpoint receives the scoped key and
+    # message. Reject redirects and disable ambient proxies. Do not retry
+    # ambiguous responses: a successful request may already have sent mail.
+    deadline = time.monotonic() + 15
+    with httpx.Client(verify=ssl.create_default_context(), trust_env=False,
+                      follow_redirects=False, timeout=httpx.Timeout(10.0)) as client:
+        with client.stream("POST", RESEND_EMAIL_ENDPOINT,
+                           headers={"Authorization": "Bearer " + IDENTITY_RESEND_API_KEY},
+                           json={"from": RECOVERY_MAIL_FROM, "to": [recipient],
+                                 "subject": subject, "text": body}) as response:
+            if response.status_code != 200:
+                raise RuntimeError("Email provider did not accept request.")
+            # Neither response bodies nor external provider error details are
+            # logged. Bound the successful JSON acknowledgement.
+            raw = bytearray()
+            for chunk in response.iter_bytes(chunk_size=1024):
+                if len(raw) + len(chunk) > 8192 or time.monotonic() > deadline:
+                    raise RuntimeError("Invalid email provider acknowledgement.")
+                raw.extend(chunk)
+            acknowledgement = json.loads(raw)
+            if not isinstance(acknowledgement, dict) or not isinstance(acknowledgement.get("id"), str):
+                raise RuntimeError("Invalid email provider acknowledgement.")
+            UUID(acknowledgement["id"])
+
+
 def send_identity_email(recipient, subject, body):
-    """Deliver only through configured certificate-verified implicit TLS."""
+    """Deliver only via a configured, certificate-verified connection."""
+    # Staging can never send to arbitrary public accounts. Generic 202
+    # responses remain unchanged; only the approved mailbox receives codes.
+    if not plain_mailbox(recipient) or (STAGING and
+            recipient.casefold() != IDENTITY_STAGING_RECIPIENT.casefold()):
+        return
     try:
+        if IDENTITY_MAIL_PROVIDER == "resend":
+            send_resend_email(recipient, subject, body)
+            return
         message = EmailMessage()
         message["From"] = RECOVERY_MAIL_FROM
         message["To"] = recipient

@@ -1,4 +1,5 @@
 import os
+import re
 import secrets
 from urllib.parse import unquote, urlsplit
 
@@ -77,17 +78,39 @@ EMAIL_VERIFICATION_ENABLED = enabled_flag("DEVGUARD_EMAIL_VERIFICATION_ENABLED")
 MFA_ENROLLMENT_ENABLED = enabled_flag("DEVGUARD_MFA_ENROLLMENT_ENABLED")
 MFA_KEY = os.environ.get("DEVGUARD_MFA_KEY", "")
 CLOSURE_REQUESTS_ENABLED = enabled_flag("DEVGUARD_CLOSURE_REQUESTS_ENABLED")
+# Keep existing SMTP deployments compatible; HTTPS email works on free
+# Render services. Provider endpoints are immutable, not user-configurable.
+IDENTITY_MAIL_PROVIDER = os.environ.get("DEVGUARD_IDENTITY_MAIL_PROVIDER", "smtp").strip().lower()
 RECOVERY_SMTP_HOST = os.environ.get("RECOVERY_SMTP_HOST", "")
 RECOVERY_SMTP_USERNAME = os.environ.get("RECOVERY_SMTP_USERNAME", "")
 RECOVERY_SMTP_PASSWORD = os.environ.get("RECOVERY_SMTP_PASSWORD", "")
 RECOVERY_MAIL_FROM = os.environ.get("RECOVERY_MAIL_FROM", "")
+IDENTITY_RESEND_API_KEY = os.environ.get("IDENTITY_RESEND_API_KEY", "")
+IDENTITY_STAGING_RECIPIENT = os.environ.get("IDENTITY_STAGING_RECIPIENT", "")
+
+
+def plain_mailbox(value):
+    # Addresses only: reject display names, additional recipients, header
+    # delimiters and whitespace. The provider separately verifies the sender.
+    return bool(len(value) <= 254 and re.fullmatch(
+        r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", value
+    ))
+
+
+if IDENTITY_MAIL_PROVIDER not in {"smtp", "resend"}:
+    raise RuntimeError("Identity mail provider must be smtp or resend.")
 if RECOVERY_ENABLED or EMAIL_VERIFICATION_ENABLED:
-    import re
-    if (not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", RECOVERY_SMTP_HOST)
-            or not RECOVERY_SMTP_USERNAME or not RECOVERY_SMTP_PASSWORD
-            or not re.fullmatch(r"[^\s<>@]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", RECOVERY_MAIL_FROM)
-            or any("\r" in v or "\n" in v for v in (RECOVERY_SMTP_USERNAME, RECOVERY_SMTP_PASSWORD, RECOVERY_MAIL_FROM))):
-        raise RuntimeError("Identity email requires a verified SMTPS host, credentials and sender.")
+    if not plain_mailbox(RECOVERY_MAIL_FROM):
+        raise RuntimeError("Identity email requires a verified sender address.")
+    if STAGING and not plain_mailbox(IDENTITY_STAGING_RECIPIENT):
+        raise RuntimeError("Staging identity email requires one controlled recipient.")
+    if IDENTITY_MAIL_PROVIDER == "smtp":
+        if (not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", RECOVERY_SMTP_HOST)
+                or not RECOVERY_SMTP_USERNAME or not RECOVERY_SMTP_PASSWORD
+                or any("\r" in v or "\n" in v for v in (RECOVERY_SMTP_USERNAME, RECOVERY_SMTP_PASSWORD))):
+            raise RuntimeError("Identity email requires protected SMTPS configuration.")
+    elif not re.fullmatch(r"re_[A-Za-z0-9_-]{16,250}", IDENTITY_RESEND_API_KEY):
+        raise RuntimeError("Identity email requires a protected Resend sending key.")
 
 
 if MFA_ENROLLMENT_ENABLED or MFA_KEY:

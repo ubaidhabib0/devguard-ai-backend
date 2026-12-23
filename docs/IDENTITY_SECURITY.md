@@ -7,9 +7,34 @@ is silently marked verified. The project does not require a paid MFA provider.
 ## Identity email
 
 Set DEVGUARD_EMAIL_VERIFICATION_ENABLED=true only after approval of a real
-verified sender and isolated SMTPS delivery. Uses the same protected
-RECOVERY_SMTP_HOST, RECOVERY_SMTP_USERNAME, RECOVERY_SMTP_PASSWORD and
-RECOVERY_MAIL_FROM configuration as recovery. No codes are returned by the API.
+verified sender and actual delivery testing. Both features use
+RECOVERY_MAIL_FROM and the selected protected transport. No codes are returned
+by the API.
+
+### Email delivery transports
+
+- `DEVGUARD_IDENTITY_MAIL_PROVIDER=smtp` (default): existing certificate-verified
+  implicit SMTP TLS on port 465 with RECOVERY_SMTP_HOST, RECOVERY_SMTP_USERNAME,
+  RECOVERY_SMTP_PASSWORD. Requires infrastructure allowing outbound SMTPS.
+- `DEVGUARD_IDENTITY_MAIL_PROVIDER=resend`: fixed `https://api.resend.com/emails`
+  via HTTPS 443, with `IDENTITY_RESEND_API_KEY`. Compatible with Render free
+  web services, which block SMTP. No external SDK or dependency was added.
+  Use a sending-only domain-restricted API key and a verified owned sender;
+  follow [provider domain verification](https://resend.com/docs/dashboard/domains/introduction)
+  and [key permissions](https://resend.com/docs/dashboard/api-keys/permissions).
+  Do not enable tracking of transactional identity messages. No redirects,
+  ambient proxies or automatic retries; certificate and hostname checks
+  remain on. Provider errors and response bodies are never logged.
+
+Set `IDENTITY_STAGING_RECIPIENT` to a single explicitly approved controlled
+mailbox before enabling either flag in staging. The sender silently suppresses
+every other recipient, including synthetic CI accounts. No code, API key,
+email content or address belongs in source, logs or issue comments.
+The operator must explicitly approve a test send to the controlled mailbox;
+use the app to request a code, retrieve it privately, verify single use and
+expiration, then reset the dummy account password and confirm token revocation.
+A provider HTTP acknowledgment alone is not evidence of inbox delivery.
+Keep both feature flags false until the configuration is ready.
 
 Authenticated users request POST /api/v1/auth/email/start and confirm via POST
 /api/v1/auth/email/finish with code. Challenges are purpose-specific, account
@@ -52,8 +77,10 @@ challenge until separately reviewed.
 
 ## Acceptance
 
-CI uses generated synthetic keys, simulated mail delivery and disposable
-databases; production email delivery must be verified using a controlled inbox.
+CI uses generated synthetic keys and disposable databases. Local certificate-
+verified SMTP and HTTPS fixtures exercise full code delivery and recovery, deny
+redirects and certificate hostname mismatch, and verify staging recipient
+restriction. Real inbox delivery must still be verified separately.
 Verify actual authenticator setup on a physical device, backup storage/reuse
 rejection, password recovery without MFA bypass, and operator key backup.
 Do not enable live payments. No production migration, configuration or
