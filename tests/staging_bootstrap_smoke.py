@@ -9,7 +9,8 @@ from sqlalchemy.engine import make_url
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from staging.bootstrap import provision, staging_owner
+from staging.bootstrap import provision, staging_owner, staging_fernet_key
+from cryptography.fernet import Fernet
 
 
 def main():
@@ -27,6 +28,17 @@ def main():
             raise AssertionError("Unsafe migration endpoint accepted.")
     valid = staging_owner("postgresql://devguard_stage_owner:fixture@dpg-test-a/devguard_staging")
     assert valid.drivername == "postgresql+psycopg"
+    seed, jwt = secrets.token_hex(32), secrets.token_hex(32)
+    key = staging_fernet_key(seed, jwt)
+    assert Fernet(key).decrypt(Fernet(key).encrypt(b"staging fixture")) == b"staging fixture"
+    assert key == staging_fernet_key(seed, jwt) and key != staging_fernet_key(jwt, seed)
+    for invalid in ("short", jwt):
+        try:
+            staging_fernet_key(invalid, jwt)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Weak or reused staging MFA seed accepted.")
     password = secrets.token_urlsafe(48)
     for _ in range(2):
         runtime = provision(owner, password, ROOT / "migration-source",

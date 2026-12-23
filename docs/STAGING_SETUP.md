@@ -74,7 +74,9 @@ The staging-only `render.yaml` references the existing dedicated
 `Dockerfile.staging` checks out the exact migration commit above, installs its
 hash-locked dependencies in a separate virtual environment, and uses a
 non-root startup script. Render generates independent random credentials for
-the JWT, MFA and restricted database role. The bootstrap validates the
+the JWT, MFA and restricted database role. The staging launcher derives a stable,
+domain-separated Fernet key from the independent generated MFA seed; retain that
+seed securely across deployments. The application still validates the Fernet key. The bootstrap validates the
 provider-internal hostname, database and owner name, migrates to head, grants
 only explicit table privileges to the runtime role, checks its restrictions,
 and execs the API with the runtime URL, not the migration owner's credentials.

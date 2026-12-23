@@ -1,4 +1,6 @@
 """Render staging-only startup: migrate the dedicated DB, then drop owner credentials."""
+import base64
+import hashlib
 import os
 import re
 import subprocess
@@ -80,6 +82,17 @@ def provision(owner, password, migration_dir, migration_python):
     return runtime
 
 
+def staging_fernet_key(seed, jwt_secret):
+    # Render generates an independent high-entropy opaque string, not a
+    # guaranteed Fernet-formatted key. Stable, domain-separated derivation
+    # preserves encrypted MFA records across deployments.
+    if len(seed) < 32 or seed == jwt_secret:
+        raise ValueError("Independent staging MFA seed required.")
+    return base64.urlsafe_b64encode(
+        hashlib.sha256(b"devguard-render-staging-mfa-v1\0" + seed.encode("utf-8")).digest()
+    ).decode("ascii")
+
+
 def main():
     if os.environ.get("DEVGUARD_ENV") != "staging" or os.environ.get("BILLING_PROVIDER") != "unconfigured":
         raise ValueError("This launcher is strictly staging-only with payments disabled.")
@@ -96,6 +109,7 @@ def main():
         environment.pop(key, None)
     environment["DATABASE_URL"] = runtime.render_as_string(hide_password=False)
     environment["PUBLIC_ORIGIN"] = origin
+    environment["DEVGUARD_MFA_KEY"] = staging_fernet_key(environment["DEVGUARD_MFA_KEY"], environment["JWT_SECRET"])
     # The exec'd server does not inherit migration credentials.
     print("Pinned migrations and restricted runtime role verified; starting staging API.", flush=True)
     os.execve(sys.executable, [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0",
