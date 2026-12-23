@@ -66,3 +66,30 @@ migrations, generates a temporary local TLS certificate, and uses ordinary
 certificate and hostname verification to check readiness, environment proof,
 secure session cookie, disabled checkout, reviewed closure, authenticator MFA enrollment and revocation, and eligible deletion. It never deploys to
 an external service. The automated suite also tests local certificate-verified SMTP and rejects a hostname mismatch. Native device testing and delivery to a real, controlled mailbox remain separate release gates. See [identity security](IDENTITY_SECURITY.md).
+
+## Render free staging candidate
+
+The staging-only `render.yaml` references the existing dedicated
+`devguard-ai-staging-db` in Singapore, not a production database.
+`Dockerfile.staging` checks out the exact migration commit above, installs its
+hash-locked dependencies in a separate virtual environment, and uses a
+non-root startup script. Render generates independent random credentials for
+the JWT, MFA and restricted database role. The bootstrap validates the
+provider-internal hostname, database and owner name, migrates to head, grants
+only explicit table privileges to the runtime role, checks its restrictions,
+and execs the API with the runtime URL, not the migration owner's credentials.
+The owner credential remains in Render's service configuration for migration
+on restart; this is a disposable staging convenience, not the production
+separate migration-job architecture.
+
+The service uses same-region private database networking and ordinary HTTPS
+for client traffic. Disable external database access via the new database's
+networking settings with the operator's authorization. No production network
+settings are involved. No secrets or actual payment configuration belong in
+Git. Keep auto-deploy off; advance staging deliberately after CI passes.
+
+Render free Postgres is temporary and expires after 30 days, with no managed
+backups. Free web services may sleep and block SMTP ports, so real email
+delivery requires separately approved suitable infrastructure. Use synthetic
+accounts, keep email delivery disabled until verified, and never treat this
+free staging environment as a production deployment.

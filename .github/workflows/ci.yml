@@ -96,7 +96,7 @@ jobs:
       - name: Verify staging over real certificate-checked TLS
         env:
           DEVGUARD_STAGING_TEST_DATABASE_URL: postgresql+psycopg://devguard:ci_test_only@127.0.0.1:5432/devguard_staging_ci
-        run: python tests/staging_https_smoke.py
+        run: python tests/staging_bootstrap_smoke.py
 
   container:
     name: Non-root backend container smoke test
@@ -131,3 +131,10 @@ jobs:
             docker logs "$container" | tail -60
             exit 1
           fi
+
+      - name: Build and check dedicated staging image
+        run: |
+          docker build --pull -f Dockerfile.staging -t devguard-staging-ci:local .
+          test "$(docker run --rm --entrypoint id devguard-staging-ci:local -u)" != 0
+          docker run --rm --entrypoint python devguard-staging-ci:local -m pip check
+          docker run --rm --entrypoint /migration-venv/bin/python devguard-staging-ci:local -m pip check
