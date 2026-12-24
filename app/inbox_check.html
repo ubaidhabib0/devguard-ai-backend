@@ -1,0 +1,70 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UBIX DevGuard AI | Staging inbox check</title>
+<style nonce="__NONCE__">
+body{max-width:36rem;margin:10vh auto;padding:1.5rem;font:17px/1.55 system-ui;color:#173044;background:#f5faf9}
+strong{color:#10624d}h1{line-height:1.2}input,button{box-sizing:border-box;padding:.8rem;border:1px solid #546773;border-radius:.45rem;font:inherit}input{width:100%;margin:.5rem 0 1rem}button{background:#105a48;color:white;cursor:pointer}button:disabled{opacity:.55}#cleanup{background:white;color:#173044}output{display:block;margin:1.25rem 0;font-weight:600}
+</style>
+<strong>UBIX DevGuard AI · Staging</strong><h1>Verify email and password reset</h1>
+<p>Use only the approved test inbox. This creates a temporary account, sends two codes and deletes the test account after the checks. Keep this tab open until cleanup finishes.</p>
+<label id="label" for="value">Unused staging email</label><input id="value" type="email" autocomplete="off" required>
+<button id="next">Create test account and send verification</button>
+<output id="status" role="status"></output><button hidden id="cleanup">Delete temporary account</button>
+<script nonce="__NONCE__">
+'use strict';
+const el=id=>document.getElementById(id), field=el('value'), next=el('next'), out=el('status'), cleanup=el('cleanup');
+let email, password, uid, oldToken, step=0;
+const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');
+function check(ok){if(!ok)throw Error('Unexpected account or response.')}
+async function call(path,data,token,expected=200){
+ const r=await fetch('/api/v1/'+path,{method:data?'POST':'GET',credentials:'omit',redirect:'error',cache:'no-store',
+ headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(data)});
+ if(r.status!==expected)throw Error(path+' returned HTTP '+r.status);
+ return expected===204?{}:r.json();
+}
+async function login(){
+ const t=(await call('auth/login',{email,password})).access_token;
+ check(t&&(await call('auth/me',null,t)).id===uid);return t;
+}
+async function remove(){
+ check(uid);const token=await login();
+ await call('auth/delete-account',{current_password:password,confirmation:'DELETE'},token,204);
+ uid=password=oldToken=email=null;cleanup.hidden=true;next.hidden=true;field.hidden=true;el('label').hidden=true;
+ await call('auth/me',null,token,401);
+}
+function promptCode(name){
+ field.value='';field.type='password';field.maxLength=43;field.autocomplete='one-time-code';
+ el('label').textContent=name+' code';field.focus();
+}
+async function advance(){
+ if(step===0){
+  if(!field.reportValidity())return;
+  const env=await call('environment');check(env.environment==='staging'&&env.payments_disabled===true);
+  email=field.value.trim();password=random();
+  uid=(await call('auth/register',{name:'Inbox acceptance',email,password},null,201)).id;check(uid);
+  cleanup.hidden=false;step=1;field.value='';oldToken=await login();
+  check((await call('auth/identity',null,oldToken)).email_verification_available);
+  check((await call('auth/email/start',{},oldToken,202)).status==='accepted');
+  promptCode('Verification');next.textContent='Verify and request password reset';out.textContent='Verification requested. Check your inbox.';return;
+ }
+ const code=field.value.trim();field.value='';check(/^[A-Za-z0-9_-]{43}$/.test(code));
+ if(step===1){
+  await call('auth/email/finish',{code},oldToken,204);step=2;
+  await call('auth/email/finish',{code},oldToken,400);
+  check((await call('auth/identity',null,oldToken)).email_verified);
+  check((await call('auth/password/recovery/start',{email},null,202)).status==='accepted');
+  promptCode('Recovery');next.textContent='Reset password and finish';step=3;
+  out.textContent='Verification passed. Code reuse blocked. Check your recovery email.';return;
+ }
+ check(step===3);const reset={email,code,new_password:random()}, prior=password;
+ await call('auth/password/recovery/finish',reset,null,204);password=reset.new_password;step=4;
+ await call('auth/password/recovery/finish',reset,null,400);await call('auth/me',null,oldToken,401);
+ await call('auth/login',{email,password:prior},null,401);await remove();
+ out.textContent='Passed verification, reset, both replay checks, old password and session rejection, new login and account cleanup.';
+}
+async function run(fn){
+ next.disabled=cleanup.disabled=true;out.textContent='Checking…';
+ try{await fn()}catch(e){out.textContent='Check incomplete. '+e.message;if(uid&&(step===2||step===4||field.type==='email'))next.hidden=true}
+ finally{next.disabled=cleanup.disabled=false}
+}
+next.onclick=()=>run(advance);cleanup.onclick=()=>run(async()=>{await remove();out.textContent='Temporary test account deleted.'});
+</script></html>
