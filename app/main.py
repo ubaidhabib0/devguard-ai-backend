@@ -12,9 +12,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
-from . import assessments, auth, billing
+from . import assessments, auth, billing, lifecycle, identity
 from .archive import ScanError
-from .config import PRODUCTION
+from .config import ENVIRONMENT, SECURE_TRANSPORT, STAGING
 from .db import Session
 from .queue import process_one
 
@@ -45,7 +45,7 @@ async def lifespan(_):
 
 
 app = FastAPI(title="DevGuard AI", version="1.2.0", lifespan=lifespan)
-for router in (auth.router, assessments.router, billing.router):
+for router in (auth.router, assessments.router, billing.router, lifecycle.router, identity.router):
     app.include_router(router, prefix="/api/v1")
 
 
@@ -85,7 +85,7 @@ def security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
-    if PRODUCTION:
+    if SECURE_TRANSPORT:
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
     return response
 
@@ -93,9 +93,10 @@ def security_headers(response):
 @app.middleware("http")
 async def guard(request: Request, call_next):
     path = request.url.path.rstrip("/")
-    limits = {"/api/v1/auth/register": 8, "/api/v1/auth/login": 20, "/api/v1/auth/session/login": 20, "/api/v1/auth/shield/login": 8}
-    if request.method == "POST" and (path in limits or path.startswith("/api/v1/assessments/") or path in {"/api/v1/billing/checkout", "/api/v1/billing/portal", "/api/v1/billing/sync", "/api/v1/billing/cancel"}):
-        key = (request.client.host if request.client else "unknown", path)
+    rate_path = "/api/v1/auth/admin/closure-requests/*" if path.startswith("/api/v1/auth/admin/closure-requests/") else path
+    limits = {"/api/v1/auth/register": 8, "/api/v1/auth/login": 20, "/api/v1/auth/session/login": 20, "/api/v1/auth/shield/login": 8, "/api/v1/auth/password": 5, "/api/v1/auth/delete-account": 5, "/api/v1/auth/password/recovery/start": 5, "/api/v1/auth/password/recovery/finish": 8, "/api/v1/auth/closure-request": 5, "/api/v1/auth/admin/closure-requests/*": 5, "/api/v1/auth/native/logout-all": 20, "/api/v1/auth/email/start": 5, "/api/v1/auth/email/finish": 8, "/api/v1/auth/mfa/start": 5, "/api/v1/auth/mfa/confirm": 8, "/api/v1/auth/mfa/disable": 5}
+    if request.method == "POST" and (rate_path in limits or path.startswith("/api/v1/assessments/") or path.startswith("/api/v1/auth/admin/closure-requests/") or path in {"/api/v1/billing/checkout", "/api/v1/billing/portal", "/api/v1/billing/sync", "/api/v1/billing/cancel"}):
+        key = (request.client.host if request.client else "unknown", rate_path)
         now = time.monotonic()
         window = requests_by_route.setdefault(key, deque())
         requests_by_route.move_to_end(key)
@@ -103,7 +104,7 @@ async def guard(request: Request, call_next):
             requests_by_route.popitem(last=False)
         while window and window[0] <= now - 60:
             window.popleft()
-        if len(window) >= limits.get(path, 25):
+        if len(window) >= limits.get(rate_path, 25):
             return security_headers(JSONResponse({"detail": "Too many requests. Try again in a minute."}, status_code=429, headers={"Retry-After": "60"}))
         window.append(now)
         if path != "/api/v1/assessments/zip":
@@ -134,6 +135,13 @@ def root():
     return {"service": "DevGuard AI", "docs": "/docs"}
 
 
+@app.get("/api/v1/environment")
+def environment():
+    # A staging client checks this before transmitting any account data.
+    # No credentials, build metadata, host names or database names are exposed.
+    return {"environment": ENVIRONMENT, "payments_disabled": STAGING}
+
+
 @app.get("/health")
 @app.get("/api/v1/health")
 def health(response: Response):
@@ -144,6 +152,11 @@ def health(response: Response):
             db.execute(text("SELECT auth_version FROM users LIMIT 1"))
             db.execute(text("SELECT last_event_created_ns FROM billing_subscriptions LIMIT 1"))
             db.execute(text("SELECT event_id FROM billing_events LIMIT 1"))
+            db.execute(text("SELECT token_sha256 FROM password_recovery LIMIT 1"))
+            db.execute(text("SELECT status FROM account_closure_requests LIMIT 1"))
+            db.execute(text("SELECT email_verified_at FROM users LIMIT 1"))
+            db.execute(text("SELECT token_sha256 FROM email_verification LIMIT 1"))
+            db.execute(text("SELECT enabled FROM account_mfa LIMIT 1"))
     except Exception:
         response.status_code = 503
         return {"status": "database_unavailable"}

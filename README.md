@@ -4,7 +4,7 @@
 
 FastAPI serves the API and processes queued assessments for project source, website configuration, and suspicious URLs. It writes findings and account data to PostgreSQL.
 
-1. Provision PostgreSQL 18 and run `alembic upgrade head` from `devguard-ai-database` with the migration-owner connection. Release 1.2 requires migration `0003` (owned billing records and payment ledger) before the new API is deployed; migration `0002` preserves session revocation.
+1. Provision PostgreSQL 18 and run `alembic upgrade head` from `devguard-ai-database` with the migration-owner connection. Release 1.2 requires migration `0003` (owned billing records and payment ledger) before the new API is deployed; migration `0002` preserves session revocation. This candidate requires migrations `0004` for password recovery and reviewed closure, and `0005` for identity verification and MFA.
 2. Deploy this service using its Dockerfile or Python 3.12. The container listens on `PORT` when set and otherwise uses port 8000.
 3. Set `BACKEND_URL` to this service’s origin in the frontend’s build environment.
 
@@ -25,7 +25,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
 
-The health check is `/api/v1/health` (also `/health`). It checks assessments, session revocation, and the billing ledger schema. A missing database migration returns HTTP 503. The backend’s default local `PUBLIC_ORIGIN` is `http://localhost:3000`. The frontend proxies `/api` to the backend, so browser cookies and requests stay on the frontend origin; a public cross-origin API URL is not needed in the browser.
+The health check is `/api/v1/health` (also `/health`). It checks assessments, session revocation, the billing ledger, and the account lifecycle schema. A missing database migration returns HTTP 503. The backend’s default local `PUBLIC_ORIGIN` is `http://localhost:3000`. The frontend proxies `/api` to the backend, so browser cookies and requests stay on the frontend origin; a public cross-origin API URL is not needed in the browser.
 
 Use a persistent service for the assessment worker and allow DNS plus direct public TCP on ports 80 and 443 for website configuration checks. Configure the hosting network to restrict scanner access to infrastructure addresses. Failed, expired, and completed jobs discard stored ZIP payloads and full URL options; saved reports remain available to their owner.
 
@@ -33,13 +33,36 @@ New phishing assessments retain only the normalized origin (scheme, host and por
 
 ## Authentication and request protection
 
-Browser authentication uses HttpOnly, SameSite=Lax cookies, with Secure enabled in production. Cookie-authenticated changes require an exact match to `PUBLIC_ORIGIN`. Bearer tokens are available for API clients and expire after eight hours. Sign-out now invalidates **all existing sessions and bearer tokens for that account** in the database, including copied cookies. Tokens issued before release 1.1 are rejected; existing users must sign in again after the deployment. Sign-out with an already expired or revoked session still clears the cookie.
+Browser authentication uses HttpOnly, SameSite=Lax cookies, with Secure enabled in staging and production. Cookie-authenticated changes require an exact match to `PUBLIC_ORIGIN`. Bearer tokens are available for API clients and expire after eight hours. Sign-out now invalidates **all existing sessions and bearer tokens for that account** in the database, including copied cookies. Tokens issued before release 1.1 are rejected; existing users must sign in again after the deployment. Sign-out with an already expired or revoked session still clears the cookie.
 
 Assessment history and PDF downloads are restricted to the authenticated owner. Account scan quotas are enforced atomically in PostgreSQL. Request bodies, active jobs per user, uploaded archives, scanner responses, and report findings are bounded. Invalid request data returns a generic HTTP 422 detail without reflecting rejected credentials or scan inputs.
 
 Uploads accept standard stored or Deflate ZIP members. Bzip2/LZMA, ZIP64, split archives, links, duplicate names, traversal paths, paths deeper than 32 components, and paths longer than 1,024 UTF-8 bytes are rejected. Source inspection stops at its analysis deadline; Python files above 40,000 tokens skip AST inspection with a coverage note. Reports retain up to 300 individual findings and preserve the full severity totals so truncation is visible.
 
 The built-in request limiter is per API process and uses the client address supplied by Uvicorn. It does not accept a caller's `X-Forwarded-For` as an identity on its own. In a proxy deployment, only trust the actual proxy addresses through `FORWARDED_ALLOW_IPS` and ensure that the proxy overwrites client-supplied forwarding headers. Do not set a wildcard on a backend that also accepts direct untrusted traffic. Configure a shared ingress rate limiter before scaling to multiple replicas or relying on per-client limits across different servers.
+
+### Account password changes
+
+The native-session candidate adds `POST /api/v1/auth/password` for a signed-in
+account. Supply `current_password` and a different `new_password` (12–128
+characters) in the JSON body. The backend verifies the current password, limits
+attempts and body size, atomically updates the password hash and session
+version, and invalidates all existing sessions on success (HTTP 204). Cookie
+requests require the configured exact origin; scoped Shield tokens cannot use
+this route. Native clients use an unscoped bearer. Both clients must sign in
+again after success; no password or session secret is logged or returned.
+This is not email verification, password recovery, or account deletion.
+No schema migration is needed. Keep this candidate out of production until
+the independent staging and release gates pass.
+
+## Isolated staging and account deletion
+
+See [the staging setup](docs/STAGING_SETUP.md) for the dedicated database and
+HTTPS deployment, environment proof, disabled payment configuration, and
+synthetic deletion tests. Account deletion is disabled by default and gated
+by an explicit operator feature flag. Only eligible unbilled accounts can
+self-delete; billing-linked or administrative accounts require a reviewed
+closure process. No production deployment is implied.
 
 ## Optional services
 
@@ -51,11 +74,11 @@ See [the billing setup guide](docs/BILLING_SETUP.md) for `SAFEPAY_ENV`, merchant
 
 The legacy Stripe integration remains an optional selection with `BILLING_PROVIDER=stripe`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, and `STRIPE_PRICE_YEARLY`. Its webhook is `/api/v1/billing/webhook`; Safepay uses `/api/v1/billing/webhook/safepay`. Customer Portal requires a stored Stripe customer and API key. Do not switch providers or test/live keys on a database with existing subscriptions without a migration plan.
 
-Reputation checks remain visibly unavailable without a configured provider. Local phishing heuristics can find suspicious indicators; a low-risk or unmatched result does not certify a URL as safe. Project checks inspect source and supplied coverage reports without executing uploaded code. The application does not currently implement email verification, password recovery, or MFA; use an identity provider or add a verified recovery flow before treating it as a general customer account platform.
+Reputation checks remain visibly unavailable without a configured provider. Local phishing heuristics can find suspicious indicators; a low-risk or unmatched result does not certify a URL as safe. Project checks inspect source and supplied coverage reports without executing uploaded code. The candidate implements opt-in email recovery and durable reviewed account closure; see [account lifecycle setup](docs/ACCOUNT_LIFECYCLE.md). Opt-in email verification and authenticator MFA are implemented; actual SMTP delivery, key backup and physical authenticator acceptance remain release gates. See [identity security](docs/IDENTITY_SECURITY.md).
 
 ## Validation and dependency updates
 
-Run `python -m unittest discover -s tests -v` for isolated tests. The suite covers authentication and session revocation, CSRF checks, owner isolation, quotas, worker payload cleanup, URL and archive restrictions, scanner/report behavior, and billing signature/correlation/replay/paid-period protections. Billing fixtures preserve documented Safepay v2 shapes and explicitly test that an uncorrelated event cannot grant access. To exercise PostgreSQL, apply the database repository migrations to a **disposable** test database and set `DEVGUARD_TEST_DATABASE_URL` to that database before running the suite. Integration tests create and retain test accounts and billing records in that database. Never point that variable at production.
+Install the hash-locked test-only dependencies with `python -m pip install --require-hashes -r requirements-test.txt`. Run `python -m unittest discover -s tests -v` for isolated tests or `python -m coverage run --source=app -m unittest discover -s tests -v` followed by `python -m coverage report -m`. PDF generation uses a text-only renderer with an independent test parser; unsupported font glyphs are escaped as Unicode code points. The suite covers authentication and session revocation, CSRF checks, owner isolation, quotas, worker payload cleanup, URL and archive restrictions, scanner/report behavior, and billing signature/correlation/replay/paid-period protections. Billing fixtures preserve documented Safepay v2 shapes and explicitly test that an uncorrelated event cannot grant access. To exercise PostgreSQL, apply the database repository migrations to a **disposable** test database and set `DEVGUARD_TEST_DATABASE_URL` to that database before running the suite. Integration tests create and retain test accounts and billing records in that database. Never point that variable at production.
 
 `requirements.in` declares supported dependency ranges. `requirements.txt` locks every runtime package and its distribution hashes for Python 3.12. Install with `--require-hashes` to reproduce the checked environment. To update the lock, review the package changes and run:
 
@@ -63,6 +86,7 @@ Run `python -m unittest discover -s tests -v` for isolated tests. The suite cove
 uv pip compile requirements.in --python-version 3.12 --generate-hashes --output-file requirements.txt
 python -m pip install --require-hashes -r requirements.txt
 python -m pip check
+python -m pip install --require-hashes -r requirements-test.txt
 python -m unittest discover -s tests -v
 python -m pip_audit -r requirements.txt --strict
 ```

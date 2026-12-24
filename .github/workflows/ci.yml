@@ -17,12 +17,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install --require-hashes -r requirements.txt -r requirements-test.txt
+      - run: python -m pip install --require-hashes -r requirements.txt
+      - run: python -m pip install --require-hashes -r requirements-test.txt
       - run: python -m pip check
       - run: python -m pip install pip-audit==2.10.1
       - run: python -m pip_audit -r requirements.txt --strict
+      - run: python -m pip_audit -r requirements-test.txt --strict
       - run: python -m compileall -q app
-      - run: python -m unittest discover -s tests -v
+      - run: python -m coverage run --source=app -m unittest discover -s tests -v
+      - run: python -m coverage report -m
   postgresql:
     name: Backend tests against migrated PostgreSQL
     runs-on: ubuntu-latest
@@ -48,7 +51,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: ubaidhabib0/devguard-ai-database
-          ref: b808c0a0c974506a56e851a55181d242169c9072
+          ref: 2c200f14b8ec9d82c3fe0acb0c7666fb6e892b43
           path: migration-source
           persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -67,8 +70,71 @@ jobs:
           "$RUNNER_TEMP/devguard-migration-venv/bin/python" -m pip install --require-hashes -r requirements.lock
           "$RUNNER_TEMP/devguard-migration-venv/bin/python" -m alembic upgrade head
           "$RUNNER_TEMP/devguard-migration-venv/bin/python" -m alembic current --check-heads
-      - run: python -m pip install --require-hashes -r requirements.txt -r requirements-test.txt
+      - run: python -m pip install --require-hashes -r requirements.txt
+      - run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Test backend against migrated schema
         env:
           DEVGUARD_TEST_DATABASE_URL: postgresql+psycopg://devguard:ci_test_only@127.0.0.1:5432/devguard_test
         run: python -m unittest discover -s tests -v
+      - name: Prepare a separate disposable staging database
+        env:
+          CI_POSTGRES_ADMIN: postgresql://devguard:ci_test_only@127.0.0.1:5432/postgres
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["CI_POSTGRES_ADMIN"], autocommit=True) as connection:
+              connection.execute("CREATE DATABASE devguard_staging_ci")
+          PY
+      - name: Apply migrations to the staging TLS test database
+        working-directory: migration-source
+        env:
+          DATABASE_URL: postgresql+psycopg://devguard:ci_test_only@127.0.0.1:5432/devguard_staging_ci
+        run: |
+          "$RUNNER_TEMP/devguard-migration-venv/bin/python" -m alembic upgrade head
+          "$RUNNER_TEMP/devguard-migration-venv/bin/python" -m alembic current --check-heads
+      - name: Verify staging over real certificate-checked TLS
+        env:
+          DEVGUARD_STAGING_TEST_DATABASE_URL: postgresql+psycopg://devguard:ci_test_only@127.0.0.1:5432/devguard_staging_ci
+        run: python tests/staging_bootstrap_smoke.py
+
+  container:
+    name: Non-root backend container smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build the existing image and verify non-root user
+        run: |
+          docker build --pull -t devguard-ci:local .
+          test "$(docker run --rm --entrypoint id devguard-ci:local -u)" != 0
+          docker run --rm --entrypoint python devguard-ci:local -m pip check
+      - name: Run the isolated read-only container and HTTP checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="devguard-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$container" --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+            -e DEVGUARD_ENV=test -e DATABASE_URL=sqlite:////tmp/devguard-container.db \
+            -e PUBLIC_ORIGIN=http://127.0.0.1:8000 \
+            -e JWT_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')" \
+            -e BILLING_PROVIDER=unconfigured -e DEVGUARD_RECOVERY_ENABLED=false \
+            -e DEVGUARD_EMAIL_VERIFICATION_ENABLED=false -e DEVGUARD_MFA_ENROLLMENT_ENABLED=false \
+            -p 127.0.0.1::8000 --entrypoint sh devguard-ci:local -c \
+            'python -c "from app.db import Base, engine; Base.metadata.create_all(engine)" && exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log'
+          origin="http://$(docker port "$container" 8000/tcp)"
+          if ! python3 tests/container_smoke.py "$origin"; then
+            docker logs "$container" | tail -60
+            exit 1
+          fi
+
+      - name: Build and check dedicated staging image
+        run: |
+          docker build --pull -f Dockerfile.staging -t devguard-staging-ci:local .
+          test "$(docker run --rm --entrypoint id devguard-staging-ci:local -u)" != 0
+          docker run --rm --entrypoint python devguard-staging-ci:local -m pip check
+          docker run --rm --entrypoint /migration-venv/bin/python devguard-staging-ci:local -m pip check

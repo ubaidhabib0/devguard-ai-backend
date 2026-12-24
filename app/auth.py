@@ -1,6 +1,7 @@
 from datetime import timedelta
 from hashlib import sha256
 from uuid import UUID
+from typing import Literal
 
 import bcrypt
 import jwt
@@ -10,8 +11,8 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .config import FREE_ALLOWANCE, JWT_SECRET, PRODUCTION, PRO_ALLOWANCE, PUBLIC_ORIGIN
-from .db import User, effective_tier, session_dependency, utc, utc_now
+from .config import ACCOUNT_DELETION_ENABLED, FREE_ALLOWANCE, JWT_SECRET, SECURE_TRANSPORT, PRO_ALLOWANCE, PUBLIC_ORIGIN
+from .db import Assessment, BillingSubscription, User, effective_tier, session_dependency, utc, utc_now
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 COOKIE = "devguard_session"
@@ -25,11 +26,22 @@ DUMMY = bcrypt.hashpw(b"devguard-timing-placeholder", bcrypt.gensalt(rounds=12))
 class Login(BaseModel):
     email: EmailStr = Field(max_length=254)
     password: str = Field(min_length=1, max_length=128)
+    mfa_code: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class Registration(Login):
     name: str = Field(min_length=2, max_length=80)
     password: str = Field(min_length=12, max_length=128)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
+
+
+class AccountDeletion(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    confirmation: Literal["DELETE"]
 
 
 def require_origin(request):
@@ -87,7 +99,7 @@ def profile(user):
         "id": user.id, "name": user.name, "email": user.email, "role": user.role, "subscription_tier": tier,
         "scans_used": user.scans_used if utc_now() < reset else 0,
         "scan_limit": allowance_for(tier), "quota_resets_at": reset, "pro_until": user.pro_until,
-        "billing_customer": bool(user.stripe_customer),
+        "billing_customer": bool(user.stripe_customer), "email_verified": user.email_verified_at is not None,
     }
 
 
@@ -106,11 +118,13 @@ def authenticate(payload, db):
     valid = bcrypt.checkpw(password_input(payload.password), encoded)
     if not user or not valid:
         raise HTTPException(401, "Email or password is incorrect.")
+    from .identity import enforce_mfa
+    enforce_mfa(db, user, payload.mfa_code)
     return user
 
 
 def set_session(response, user):
-    response.set_cookie(COOKIE, issue_token(user), max_age=TOKEN_SECONDS, httponly=True, secure=PRODUCTION, samesite="lax", path="/api")
+    response.set_cookie(COOKIE, issue_token(user), max_age=TOKEN_SECONDS, httponly=True, secure=SECURE_TRANSPORT, samesite="lax", path="/api")
     return profile(user)
 
 
@@ -157,19 +171,93 @@ def login_session(payload: Login, request: Request, response: Response, db: Sess
 @router.post("/session/logout", status_code=204)
 def logout_session(request: Request, response: Response, db: Session = Depends(session_dependency)):
     require_origin(request)
+    revoke_sessions(request, db)
+    response.delete_cookie(COOKIE, path="/api", secure=SECURE_TRANSPORT, httponly=True, samesite="lax")
+
+
+def revoke_sessions(request, db):
     try:
         user = resolve_user(request, db)
     except HTTPException as exc:
-        # Clearing an already expired or revoked session is an idempotent operation.
+        # An expired or already revoked session is idempotent. Scope violations
+        # must still be rejected, including Shield-only bearer credentials.
         if exc.status_code != 401:
             raise
     else:
-        # A copied cookie or bearer token must stop working when the owner signs out.
-        # The version predicate also prevents a concurrent/stale logout revoking a new login.
         db.execute(update(User).where(User.id == user.id, User.auth_version == user.auth_version)
                    .values(auth_version=User.auth_version + 1))
         db.commit()
-    response.delete_cookie(COOKIE, path="/api", secure=PRODUCTION, httponly=True, samesite="lax")
+
+
+@router.post("/native/logout-all", status_code=204)
+def logout_native(request: Request, db: Session = Depends(session_dependency)):
+    # This route is for explicit native bearer revocation only. It must never
+    # authenticate a browser cookie or accept a cross-origin browser request.
+    if "origin" in request.headers or COOKIE in request.cookies:
+        raise HTTPException(403, "Use the web session sign-out instead.")
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise HTTPException(401, "Sign in to continue.")
+    revoke_sessions(request, db)
+
+
+@router.post("/password", status_code=204)
+def change_password(payload: PasswordChange, request: Request, response: Response,
+                    user: User = Depends(resolve_user), db: Session = Depends(session_dependency)):
+    # Browser callers must be same-origin even if they attach a bearer.
+    # resolve_user already refuses scoped Shield tokens on this route.
+    if "origin" in request.headers or COOKIE in request.cookies:
+        require_origin(request)
+    if not bcrypt.checkpw(password_input(payload.current_password), user.password_hash.encode()):
+        raise HTTPException(403, "The current password is incorrect.")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(422, "Choose a different password.")
+    replacement = bcrypt.hashpw(password_input(payload.new_password), bcrypt.gensalt(rounds=12)).decode()
+    # A concurrent logout or password change must not overwrite another update.
+    changed = db.execute(
+        update(User).where(User.id == user.id, User.auth_version == user.auth_version)
+        .values(password_hash=replacement, auth_version=User.auth_version + 1)
+    )
+    if changed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Your session changed. Sign in again and retry.")
+    db.commit()
+    response.delete_cookie(COOKIE, path="/api", secure=SECURE_TRANSPORT, httponly=True, samesite="lax")
+
+
+@router.post("/delete-account", status_code=204)
+def delete_account(payload: AccountDeletion, request: Request, response: Response,
+                   user: User = Depends(resolve_user), db: Session = Depends(session_dependency)):
+    if "origin" in request.headers or COOKIE in request.cookies:
+        require_origin(request)
+    if not ACCOUNT_DELETION_ENABLED:
+        raise HTTPException(503, "Account deletion is not enabled. Contact the service operator.")
+    if not bcrypt.checkpw(password_input(payload.current_password), user.password_hash.encode()):
+        raise HTTPException(403, "The current password is incorrect.")
+    # Acquire the same user row lock used by checkout and quota consumption.
+    # A guarded write also serializes SQLite test transactions. A stale
+    # credential cannot close a newly changed account.
+    locked = db.execute(update(User).where(User.id == user.id, User.auth_version == user.auth_version)
+                        .values(auth_version=User.auth_version + 1))
+    if locked.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Your session changed. Sign in again and retry.")
+    db.refresh(user)
+    linked = db.scalar(select(BillingSubscription.id).where(BillingSubscription.user_id == user.id).limit(1))
+    if (user.role != "user" or user.subscription_tier != "free" or user.pro_until is not None
+            or user.stripe_customer is not None or linked is not None):
+        db.rollback()
+        raise HTTPException(409, "This account requires an operator-reviewed closure to preserve billing or administrative records.")
+    active = db.scalar(select(Assessment.id).where(
+        Assessment.user_id == user.id, Assessment.status.in_(("pending", "processing"))).limit(1))
+    if active is not None:
+        db.rollback()
+        raise HTTPException(409, "Wait for active assessments to finish before deleting your account.")
+    # Foreign keys cascade existing owned assessments, but the billing guard
+    # above prevents any payment records from being removed.
+    db.delete(user)
+    db.commit()
+    response.delete_cookie(COOKIE, path="/api", secure=SECURE_TRANSPORT, httponly=True, samesite="lax")
 
 
 @router.get("/me")

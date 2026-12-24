@@ -1,0 +1,21 @@
+FROM python:3.12-slim AS migration
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /migration-source
+RUN git init && git remote add origin https://github.com/ubaidhabib0/devguard-ai-database.git && \
+    git fetch --depth=1 origin 2c200f14b8ec9d82c3fe0acb0c7666fb6e892b43 && \
+    git checkout --detach FETCH_HEAD && \
+    test "$(git rev-parse HEAD)" = 2c200f14b8ec9d82c3fe0acb0c7666fb6e892b43 && rm -rf .git
+RUN python -m venv /migration-venv && /migration-venv/bin/pip install --no-cache-dir --require-hashes -r requirements.lock
+
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /service
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt && useradd --system --create-home devguard
+COPY --from=migration /migration-source /migration-source
+COPY --from=migration /migration-venv /migration-venv
+COPY --chown=devguard:devguard app/ ./app/
+COPY --chown=devguard:devguard staging/bootstrap.py ./staging/bootstrap.py
+USER devguard
+EXPOSE 8000
+CMD ["python", "staging/bootstrap.py"]

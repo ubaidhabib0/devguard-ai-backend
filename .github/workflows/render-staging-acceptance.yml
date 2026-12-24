@@ -1,0 +1,27 @@
+name: Render staging acceptance (synthetic fixtures only)
+on:
+  push:
+    branches: [feature/devguard-native-session-revocation]
+    paths:
+      - tests/render_staging_acceptance.py
+      - .github/workflows/render-staging-acceptance.yml
+permissions:
+  contents: read
+concurrency:
+  group: devguard-render-staging-acceptance
+  cancel-in-progress: false
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --require-hashes -r requirements.txt
+      - run: python tests/render_staging_acceptance.py
+        env:
+          EXPECT_STAGING_IDENTITY_MAIL: ${{ vars.EXPECT_STAGING_IDENTITY_MAIL || 'enabled' }}
