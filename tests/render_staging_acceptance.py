@@ -1,5 +1,6 @@
 """Bounded live acceptance for the explicitly provisioned disposable staging instance."""
 import io
+import os
 import json
 import secrets
 import ssl
@@ -145,8 +146,26 @@ def main():
         assert request("/auth/closure-request", "POST", {"current_password": a["password"], "confirmation": "WITHDRAW"}, token)[0]["status"] == "withdrawn"
         identity, _ = request("/auth/identity", token=token)
         assert identity["mfa_enrollment_available"] and not identity["email_verified"]
-        request("/auth/password/recovery/start", "POST", {"email": a["email"]}, expected=503)
-        request("/auth/email/start", "POST", {}, token, 503)
+        mode = os.environ.get("EXPECT_STAGING_IDENTITY_MAIL", "disabled")
+        assert mode in {"enabled", "disabled"}
+        assert identity["email_verification_available"] is (mode == "enabled")
+        if mode == "enabled":
+            for path, body, bearer in (
+                ("/auth/password/recovery/start", {"email": a["email"]}, None),
+                ("/auth/email/start", {}, token),
+            ):
+                reply, _ = request(path, "POST", body, bearer, 202)
+                assert reply == {"status": "accepted"}
+            invalid = secrets.token_urlsafe(32)
+            request("/auth/email/finish", "POST", {"code": invalid}, token, 400)
+            request("/auth/password/recovery/finish", "POST", {
+                "email": a["email"], "code": invalid, "new_password": secrets.token_urlsafe(32)
+            }, expected=400)
+            print("PASS: mail endpoints accepted requests and rejected invalid codes. Inbox proof separate.", flush=True)
+        else:
+            request("/auth/password/recovery/start", "POST", {"email": a["email"]}, expected=503)
+            request("/auth/email/start", "POST", {}, token, 503)
+            print("PASS: disabled identity mail fails closed.", flush=True)
         setup, _ = request("/auth/mfa/start", "POST", {"current_password": a["password"]}, token)
         confirmed, _ = request("/auth/mfa/confirm", "POST", {"current_password": a["password"],
                                  "code": pyotp.TOTP(setup["secret"]).now()}, token)
@@ -158,7 +177,7 @@ def main():
         request("/auth/mfa/disable", "POST", {"current_password": a["password"], "code": a["backup"][1]}, a["token"], 204)
         a.pop("backup")
         a["token"] = request("/auth/login", "POST", credentials)[0]["access_token"]
-        print("PASS: closure, MFA challenge, backup code, revocation, disable; disabled email fails closed.", flush=True)
+        print("PASS: closure, MFA challenge, backup code, revocation, disable.", flush=True)
         replacement = secrets.token_urlsafe(32)
         request("/auth/password", "POST", {"current_password": a["password"], "new_password": replacement}, a["token"], 204)
         request("/auth/me", token=a["token"], expected=401)

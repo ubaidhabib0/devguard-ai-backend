@@ -85,3 +85,29 @@ Verify actual authenticator setup on a physical device, backup storage/reuse
 rejection, password recovery without MFA bypass, and operator key backup.
 Do not enable live payments. No production migration, configuration or
 deployment is authorized by these changes.
+
+## Staging inbox acceptance and rollback
+
+The Render blueprint selects HTTPS delivery and leaves both features off.
+Set the verified sender, restricted key and one authorized recipient in the
+staging service's protected environment. Do not share a production key. Enable
+both flags only for the approved staging test and deploy. Keep payments disabled.
+Set the backend Actions variable EXPECT_STAGING_IDENTITY_MAIL to enabled when
+both features are on. The default disabled mode requires both routes to return
+503. Enabled CI checks generic responses and invalid-code rejection with
+synthetic addresses outside the recipient allowlist. It cannot prove delivery.
+
+From a private interactive terminal with the backend runtime dependencies,
+run python tests/staging_inbox.py. Use an unused mailbox matching the staging
+allowlist. The runner targets only the fixed staging origin, checks the
+environment and disabled payments, creates a disposable account and requests
+two messages. Enter each code at its own hidden prompt. Never paste codes into
+chat, logs or Actions. The runner checks replay rejection, previous password
+and bearer invalidation, new login and test-account deletion. An existing
+account stops the run before any change. If interrupted during registration
+or reset, check for an orphaned test account before retrying.
+
+Before production approval, separately verify the owned sender, privacy
+settings and delivery to a controlled mailbox. If delivery fails, turn both
+flags off, restore disabled CI expectations, redeploy, and verify the 503
+checks. Revoke superseded credentials at the provider.

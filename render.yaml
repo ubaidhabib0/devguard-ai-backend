@@ -32,6 +32,9 @@ services:
         value: "true"
       - key: DEVGUARD_CLOSURE_REQUESTS_ENABLED
         value: "true"
+      # The dedicated sender, sending key and staging recipient stay in Render.
+      - key: DEVGUARD_IDENTITY_MAIL_PROVIDER
+        value: resend
       - key: DEVGUARD_RECOVERY_ENABLED
         value: "false"
       - key: DEVGUARD_EMAIL_VERIFICATION_ENABLED
