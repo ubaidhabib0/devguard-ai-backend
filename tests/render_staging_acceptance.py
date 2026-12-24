@@ -120,18 +120,22 @@ def main():
         completed("/assessments/website", {"url": ORIGIN + "/api/v1/health", "authorized": True,
                   "checks": ["transport", "redirects", "headers"]}, a)
         print("PASS: consent enforcement, owned staging website assessment and PDF.", flush=True)
-        phishing_path = completed("/assessments/phishing", {"url": "https://example.invalid/fixture", "reputation": False}, a)
-        report = request(phishing_path, token=token)[0]["results"]
+        phishing_path = completed("/assessments/phishing", {"url": "https://example.invalid/private-path-marker?ref=private-query-marker#private-fragment-marker", "reputation": False}, a)
+        assessment = request(phishing_path, token=token)[0]
+        assert assessment["source_reference"] == "https://example.invalid"
+        for marker in ("private-path-marker", "private-query-marker", "private-fragment-marker"):
+            if marker in json.dumps(assessment):
+                raise AssertionError("Phishing assessment leaked private URL data")
+        report = assessment["results"]
         assert report["host"] == "example.invalid"
         assert report["reputation"]["status"] == "skipped"
         assert report["reputation"]["threat_types"] == []
-        if "engine" in report:
-            assert report["engine"] == "Shield phishing rules v1"
-            assert report["contract_version"] == 1
-            print("PASS: Shield v1 response and reputation opt-out.", flush=True)
-        else:
-            assert "contract_version" not in report
-            print("PASS: local scanner and reputation opt-out. Shield routing unverified.", flush=True)
+        assert report.get("engine") == "Shield phishing rules v1", "Expected Shield routing on staging"
+        assert report.get("contract_version") == 1
+        assert report["origin"] == "https://example.invalid"
+        request(phishing_path, token=b["token"], expected=404)
+        request(phishing_path + "/pdf", token=b["token"], expected=404)
+        print("PASS: Shield v1 response, URL privacy, reputation opt-out and access isolation.", flush=True)
         assert request("/assessments/overview", token=token)[0]["completed"] == 4
         assert len(request("/assessments?status=completed", token=token)[0]["items"]) == 4
         assert request("/assessments/overview", token=b["token"])[0]["total"] == 0
