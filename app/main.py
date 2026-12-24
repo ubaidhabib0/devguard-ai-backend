@@ -161,15 +161,3 @@ def health(response: Response):
         response.status_code = 503
         return {"status": "database_unavailable"}
     return {"status": "ok"}
-
-
-if STAGING:
-    @app.get("/staging/inbox-check", include_in_schema=False)
-    def inbox_check():
-        from pathlib import Path
-        import secrets
-        nonce = secrets.token_urlsafe(24)
-        page = Path(__file__).with_name("inbox_check.html").read_text(encoding="utf8")
-        return Response(page.replace("__NONCE__", nonce), media_type="text/html", headers={
-            "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
-        })

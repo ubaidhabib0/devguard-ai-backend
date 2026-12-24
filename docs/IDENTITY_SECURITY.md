@@ -93,7 +93,7 @@ Set the verified sender, restricted key and one authorized recipient in the
 staging service's protected environment. Do not share a production key. Enable
 both flags only for the approved staging test and deploy. Keep payments disabled.
 Set the backend Actions variable EXPECT_STAGING_IDENTITY_MAIL to enabled when
-both features are on. The default disabled mode requires both routes to return
+both features are on. The current workflow defaults to enabled. Explicit disabled mode requires both routes to return
 503. Enabled CI checks generic responses and invalid-code rejection with
 synthetic addresses outside the recipient allowlist. It cannot prove delivery.
 
@@ -109,5 +109,21 @@ or reset, check for an orphaned test account before retrying.
 
 Before production approval, separately verify the owned sender, privacy
 settings and delivery to a controlled mailbox. If delivery fails, turn both
-flags off, restore disabled CI expectations, redeploy, and verify the 503
+flags off, set EXPECT_STAGING_IDENTITY_MAIL to disabled, redeploy, and verify the 503
 checks. Revoke superseded credentials at the provider.
+
+## Staging delivery evidence
+
+The temporary browser acceptance page was retired after a successful live
+test. Resend reported delivery of a reset and a verification message to the
+approved account mailbox. The provider preview supplied both codes. The test
+verified reset, login with the replacement password, email verification,
+rejection of both replays and deletion of the temporary account. Inbox versus
+spam placement was not checked. Use the private terminal runner for repeats.
+
+Staging uses the Resend onboarding sender and a sending-only key. There was
+no verified custom domain at setup. Before enabling any additional recipient,
+verify an owned domain and replace the staging key with a domain-restricted
+key. Keep production credentials separate. Render dashboard overrides enable
+both flags on the current service. New blueprint deployments default to off.
+Recheck both flags, the allowlist and Shield routing after blueprint sync.
