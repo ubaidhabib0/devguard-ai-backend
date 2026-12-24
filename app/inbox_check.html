@@ -8,6 +8,8 @@ strong{color:#10624d}h1{line-height:1.2}input,button{box-sizing:border-box;paddi
 <p>Use only the approved test inbox. This creates a temporary account, sends two codes and deletes the test account after the checks. Keep this tab open until cleanup finishes.</p>
 <label id="label" for="value">Unused staging email</label><input id="value" type="email" autocomplete="off" required>
 <button id="next">Create test account and send verification</button>
+<button id="resume">Send reset for an interrupted disposable test</button>
+<p id="warning">Use reset only for an interrupted test. Entering the recovery code replaces the password. Never use your regular account.</p>
 <output id="status" role="status"></output><button hidden id="cleanup">Delete temporary account</button>
 <script nonce="__NONCE__">
 'use strict';
@@ -17,7 +19,7 @@ const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toSt
 function check(ok){if(!ok)throw Error('Unexpected account or response.')}
 async function call(path,data,token,expected=200){
  const r=await fetch('/api/v1/'+path,{method:data?'POST':'GET',credentials:'omit',redirect:'error',cache:'no-store',
- headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(data)});
+ headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:data == null ? undefined : JSON.stringify(data)});
  if(r.status!==expected)throw Error(path+' returned HTTP '+r.status);
  return expected===204?{}:r.json();
 }
@@ -35,18 +37,47 @@ function promptCode(name){
  field.value='';field.type='password';field.maxLength=43;field.autocomplete='one-time-code';
  el('label').textContent=name+' code';field.focus();
 }
+function hideResume(){el('resume').hidden=el('warning').hidden=true}
+async function resume(){
+ if(!field.reportValidity())return;
+ const env=await call('environment');check(env.environment==='staging'&&env.payments_disabled===true);
+ email=field.value.trim();
+ check((await call('auth/password/recovery/start',{email},null,202)).status==='accepted');
+ step=5;hideResume();promptCode('Recovery');next.textContent='Reset test password and request verification';
+ out.textContent='Recovery requested. Check the approved mailbox.';
+}
 async function advance(){
  if(step===0){
   if(!field.reportValidity())return;
   const env=await call('environment');check(env.environment==='staging'&&env.payments_disabled===true);
   email=field.value.trim();password=random();
   uid=(await call('auth/register',{name:'Inbox acceptance',email,password},null,201)).id;check(uid);
-  cleanup.hidden=false;step=1;field.value='';oldToken=await login();
+  hideResume();cleanup.hidden=false;step=1;field.value='';oldToken=await login();
   check((await call('auth/identity',null,oldToken)).email_verification_available);
   check((await call('auth/email/start',{},oldToken,202)).status==='accepted');
   promptCode('Verification');next.textContent='Verify and request password reset';out.textContent='Verification requested. Check your inbox.';return;
  }
  const code=field.value.trim();field.value='';check(/^[A-Za-z0-9_-]{43}$/.test(code));
+ if(step===5){
+  const reset={email,code,new_password:random()};
+  await call('auth/password/recovery/finish',reset,null,204);
+  password=reset.new_password;step=6;
+  await call('auth/password/recovery/finish',reset,null,400);
+  oldToken=(await call('auth/login',{email,password})).access_token;
+  const user=await call('auth/me',null,oldToken);
+  check(user.id&&user.email===email.toLowerCase()&&user.name==='Inbox acceptance'&&user.role==='user'&&
+    user.scans_used===0&&!user.billing_customer&&!user.email_verified);
+  uid=user.id;cleanup.hidden=false;
+  check((await call('auth/email/start',{},oldToken,202)).status==='accepted');
+  step=7;promptCode('Verification');next.textContent='Verify email and finish';
+  out.textContent='Reset, code replay rejection and new login passed. Check your verification email.';return;
+ }
+ if(step===7){
+  await call('auth/email/finish',{code},oldToken,204);step=8;
+  await call('auth/email/finish',{code},oldToken,400);
+  check((await call('auth/identity',null,oldToken)).email_verified);
+  await remove();out.textContent='Passed recovery, new login, verification, both replay checks and test account cleanup.';return;
+ }
  if(step===1){
   await call('auth/email/finish',{code},oldToken,204);step=2;
   await call('auth/email/finish',{code},oldToken,400);
@@ -62,9 +93,9 @@ async function advance(){
  out.textContent='Passed verification, reset, both replay checks, old password and session rejection, new login and account cleanup.';
 }
 async function run(fn){
- next.disabled=cleanup.disabled=true;out.textContent='Checking…';
+ el('resume').disabled=next.disabled=cleanup.disabled=true;out.textContent='Checking…';
  try{await fn()}catch(e){out.textContent='Check incomplete. '+e.message;if(uid&&(step===2||step===4||field.type==='email'))next.hidden=true}
- finally{next.disabled=cleanup.disabled=false}
+ finally{el('resume').disabled=next.disabled=cleanup.disabled=false}
 }
-next.onclick=()=>run(advance);cleanup.onclick=()=>run(async()=>{await remove();out.textContent='Temporary test account deleted.'});
+el('resume').onclick=()=>run(resume);next.onclick=()=>run(advance);cleanup.onclick=()=>run(async()=>{await remove();out.textContent='Temporary test account deleted.'});
 </script></html>
