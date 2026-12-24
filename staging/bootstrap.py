@@ -43,10 +43,12 @@ def psycopg_url(url):
 def provision(owner, password, migration_dir, migration_python):
     if len(password) < 32:
         raise ValueError("Runtime password must be independently generated.")
-    environment = dict(os.environ)
-    environment.pop("STAGING_OWNER_DATABASE_URL", None)
-    environment.pop("STAGING_RUNTIME_PASSWORD", None)
-    environment["DATABASE_URL"] = owner.render_as_string(hide_password=False)
+    # Use the absolute migration interpreter and pass only the DB connection.
+    # Alembic must never inherit application, email or Shield credentials.
+    environment = {
+        "DATABASE_URL": owner.render_as_string(hide_password=False),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
     # Suppress subprocess output: failures must never emit connection strings.
     for command in (["upgrade", "head"], ["current", "--check-heads"]):
         subprocess.run([str(migration_python), "-m", "alembic", *command],
