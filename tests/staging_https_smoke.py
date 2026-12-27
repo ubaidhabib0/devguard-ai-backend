@@ -99,7 +99,7 @@ def main():
                     raise RuntimeError("Staging TLS process did not become ready.")
                 assert request("/environment")[0] == {"environment": "staging", "payments_disabled": True}
                 credentials = {"email": f"tls-fixture-{secrets.token_hex(8)}@example.org",
-                               "password": secrets.token_urlsafe(24)}
+                               "password": "Az7!" + secrets.token_urlsafe(24)}
                 _, headers = request("/auth/register", method="POST", data={"name": "TLS fixture", **credentials},
                                      expected=201, browser=True)
                 cookie = headers.get("Set-Cookie", "")

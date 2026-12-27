@@ -24,7 +24,7 @@ def exercise(client, email, read_code):
 
     check(call("environment") == {"environment": "staging", "payments_disabled": True},
           "Staging identity check failed")
-    credentials = {"email": email, "password": secrets.token_urlsafe(32)}
+    credentials = {"email": email, "password": "Az7!" + secrets.token_urlsafe(32)}
     # A conflict must stop here, before entering cleanup for a new account.
     user = call("auth/register", {"name": "Inbox acceptance", **credentials}, expected=201)
     def login():
@@ -43,7 +43,7 @@ def exercise(client, email, read_code):
         check(call("auth/identity", token=old)["email_verified"], "Email not verified")
         check(call("auth/password/recovery/start", {"email": email}, expected=202)
               == {"status": "accepted"}, "Unexpected reply")
-        reset = {"email": email, "code": read_code("recovery"), "new_password": secrets.token_urlsafe(32)}
+        reset = {"email": email, "code": read_code("recovery"), "new_password": "Az7!" + secrets.token_urlsafe(32)}
         prior = credentials.copy()
         call("auth/password/recovery/finish", reset, expected=204)
         credentials["password"] = reset["new_password"]

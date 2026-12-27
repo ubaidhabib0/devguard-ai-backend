@@ -19,7 +19,7 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from .auth import COOKIE, password_input, require_origin, resolve_user
+from .auth import COOKIE, NewPassword, password_input, require_origin, resolve_user
 from .config import (CLOSURE_REQUESTS_ENABLED, RECOVERY_ENABLED, RECOVERY_MAIL_FROM,
                      IDENTITY_MAIL_PROVIDER, IDENTITY_RESEND_API_KEY, IDENTITY_STAGING_RECIPIENT, STAGING, plain_mailbox,
                      RECOVERY_SMTP_HOST, RECOVERY_SMTP_PASSWORD, RECOVERY_SMTP_USERNAME,
@@ -38,7 +38,7 @@ class RecoveryStart(BaseModel):
 
 class RecoveryFinish(RecoveryStart):
     code: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
-    new_password: str = Field(min_length=12, max_length=128)
+    new_password: NewPassword
 
 
 class ClosureAction(BaseModel):

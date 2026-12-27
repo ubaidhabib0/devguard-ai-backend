@@ -48,7 +48,7 @@ def main():
     else:
         raise RuntimeError("Disposable container never became ready.")
     credentials = {"email": f"container-{secrets.token_hex(8)}@example.org",
-                   "password": secrets.token_urlsafe(24)}
+                   "password": "Az7!" + secrets.token_urlsafe(24)}
     user = request("/auth/register", {"name":"Container fixture", **credentials}, expected=201)
     assert user["email"] == credentials["email"] and not user["email_verified"]
     token = request("/auth/login",credentials)["access_token"]

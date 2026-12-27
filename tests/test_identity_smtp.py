@@ -116,7 +116,7 @@ class IdentitySmtpTests(unittest.TestCase):
                         self.assertEqual(message["Subject"],"DevGuard AI password recovery")
                         code=message.get_body().get_content().splitlines()[3]
                         self.assertEqual(self.post("password/recovery/finish",{"email":self.credentials["email"],"code":code,
-                            "new_password":"fixture-new-password-123"},{}).status_code,204)
+                            "new_password":"fixture-new-password-123A7!"},{}).status_code,204)
                         # The same certificate is not valid for the IP address.
                         with patch.object(lifecycle,"RECOVERY_SMTP_HOST","127.0.0.1"):
                             lifecycle.send_identity_email(self.credentials["email"],"wrong host","fixture")

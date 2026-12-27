@@ -1,12 +1,13 @@
 from datetime import timedelta
 from hashlib import sha256
 from uuid import UUID
-from typing import Literal
+from typing import Annotated, Literal
+import string
 
 import bcrypt
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, EmailStr, Field
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -29,14 +30,25 @@ class Login(BaseModel):
     mfa_code: str | None = Field(default=None, min_length=1, max_length=64)
 
 
+def check_password_classes(value: str) -> str:
+    groups = (string.ascii_lowercase, string.ascii_uppercase, string.digits, string.punctuation)
+    if not all(any(character in group for character in value) for group in groups):
+        raise ValueError("Include uppercase and lowercase letters, a digit and punctuation.")
+    return value
+
+
+# Only newly chosen passwords are subject to the composition rule.
+NewPassword = Annotated[str, Field(min_length=6, max_length=128), AfterValidator(check_password_classes)]
+
+
 class Registration(Login):
     name: str = Field(min_length=2, max_length=80)
-    password: str = Field(min_length=12, max_length=128)
+    password: NewPassword
 
 
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
-    new_password: str = Field(min_length=12, max_length=128)
+    new_password: NewPassword
 
 
 class AccountDeletion(BaseModel):

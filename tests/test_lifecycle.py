@@ -29,7 +29,7 @@ class LifecycleTests(unittest.TestCase):
         self.finish = "/api/v1/auth/password/recovery/finish"
         self.closure = "/api/v1/auth/closure-request"
         self.admin = "/api/v1/auth/admin/closure-requests"
-        self.credentials = {"email": f"lifecycle-{uuid4().hex}@example.org", "password":"initial-fixture-password-123"}
+        self.credentials = {"email": f"lifecycle-{uuid4().hex}@example.org", "password":"initial-fixture-password-123A7!"}
 
     def register(self, data=None, *, admin=False):
         data = data or self.credentials
@@ -63,7 +63,7 @@ class LifecycleTests(unittest.TestCase):
         again = self.client.post(self.start, json={"email":email})
         self.assertEqual(again.json(), known.json())
         self.assertEqual(send.call_count, 1)
-        data = {"email":email, "code":code, "new_password":"replacement-fixture-password"}
+        data = {"email":email, "code":code, "new_password":"replacement-fixture-passwordA7!"}
         self.assertEqual(self.client.post(self.finish, json={**data,"code":secrets.token_urlsafe(32)}).status_code, 400)
         self.assertEqual(self.client.post(self.finish, json=data, headers={"Origin":"https://foreign.example"}).status_code, 403)
         self.assertEqual(self.client.get("/api/v1/auth/me", headers=headers).status_code, 200)
@@ -86,7 +86,7 @@ class LifecycleTests(unittest.TestCase):
             row = db.get(PasswordRecovery, user_id)
             row.requested_at = utc_now() - timedelta(minutes=20)
             row.expires_at = utc_now() - timedelta(minutes=5)
-        data = {"email":email,"code":code,"new_password":"new-fixture-password-456"}
+        data = {"email":email,"code":code,"new_password":"new-fixture-password-456A7!"}
         self.assertEqual(self.client.post(self.finish, json=data).status_code, 400)
         self.assertEqual(self.client.post(self.start, json={"email":email}).status_code, 202)
         newer = send.call_args.args[1]
@@ -104,8 +104,8 @@ class LifecycleTests(unittest.TestCase):
     @patch("app.lifecycle.CLOSURE_REQUESTS_ENABLED", True)
     def test_durable_closure_request_and_review_preserve_billing_and_ownership(self):
         owner, headers = self.register()
-        other, other_headers = self.register({"email":f"other-{uuid4().hex}@example.org","password":"other-fixture-password"})
-        _, admin_headers = self.register({"email":f"admin-{uuid4().hex}@example.org","password":"admin-fixture-password"}, admin=True)
+        other, other_headers = self.register({"email":f"other-{uuid4().hex}@example.org","password":"other-fixture-passwordA7!"})
+        _, admin_headers = self.register({"email":f"admin-{uuid4().hex}@example.org","password":"admin-fixture-passwordA7!"}, admin=True)
         with Session.begin() as db:
             row = BillingSubscription(user_id=owner, provider="safepay", environment="sandbox", plan_id="plan_fixture",
                                       term="monthly", unit_amount=599, currency="USD", status="active")
@@ -123,7 +123,7 @@ class LifecycleTests(unittest.TestCase):
         listing = self.client.get(self.admin, headers=admin_headers).json()["items"]
         self.assertTrue(any(row["user_id"] == owner for row in listing))
         self.assertFalse(any(row["user_id"] == other for row in listing))
-        payload = {"current_password":"admin-fixture-password","action":"review"}
+        payload = {"current_password":"admin-fixture-passwordA7!","action":"review"}
         self.assertEqual(self.client.post(self.admin+"/"+owner, json=payload, headers=headers).status_code, 403)
         self.assertEqual(self.client.post(self.admin+"/"+owner, json=payload, headers=admin_headers).json()["status"],"in_review")
         self.assertEqual(self.client.post(self.closure, json={**data,"confirmation":"WITHDRAW"}, headers=headers).status_code,409)

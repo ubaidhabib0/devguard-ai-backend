@@ -35,7 +35,7 @@ class AuthenticationSecurityTests(unittest.TestCase):
         self.origin = {"Origin": "http://testserver"}
         self.credentials = {
             "email": f"security-{uuid4().hex}@example.org",
-            "password": "security-test-password-123",
+            "password": "security-test-password-123A7!",
         }
 
     def register(self):
@@ -80,11 +80,28 @@ class AuthenticationSecurityTests(unittest.TestCase):
             self.assertEqual(native.post(path, headers=headers).status_code, 204)
             self.assertEqual(native.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {new}"}).status_code, 200)
 
+    def test_password_policy_for_all_new_credentials(self):
+        from app.auth import Login, Registration, PasswordChange
+        from app.lifecycle import RecoveryFinish
+        from pydantic import ValidationError
+        email = "fixture@example.org"
+        self.assertEqual(Login(email=email, password="legacy").password, "legacy")
+        for make in (
+            lambda value: Registration(name="Test", email=email, password=value),
+            lambda value: PasswordChange(current_password="legacy", new_password=value),
+            lambda value: RecoveryFinish(email=email, code="a"*43, new_password=value),
+        ):
+            for valid in ("Ab1!yz", "Aa7_" + "x"*124):
+                make(valid)
+            for invalid in ("Aa1!x", "abcdef1!", "ABCDEF1!", "Abcdef!", "Abcdef1", "Abcde1 ", "Aa7_" + "x"*125):
+                with self.assertRaises(ValidationError):
+                    make(invalid)
+
     def test_password_change_requires_current_password_and_revokes_all_sessions(self):
         self.register()
         old_cookie = self.client.cookies.get(COOKIE)
         route = "/api/v1/auth/password"
-        replacement = "new-fixture-password-456"
+        replacement = "new-fixture-password-456A7!"
         payload = {"current_password": self.credentials["password"], "new_password": replacement}
         with TestClient(app) as native:
             login = native.post("/api/v1/auth/login", json=self.credentials)
@@ -108,7 +125,7 @@ class AuthenticationSecurityTests(unittest.TestCase):
     def test_browser_password_change_requires_origin_and_clears_cookie(self):
         self.register()
         path = "/api/v1/auth/password"
-        data = {"current_password": self.credentials["password"], "new_password": "new-browser-fixture-456"}
+        data = {"current_password": self.credentials["password"], "new_password": "new-browser-fixture-456A7!"}
         self.assertEqual(self.client.post(path, json={**data, "new_password": "short"}, headers=self.origin).status_code, 422)
         self.assertEqual(self.client.post(path, json={**data, "new_password": data["current_password"]}, headers=self.origin).status_code, 422)
         response = self.client.post(path, json=data, headers=self.origin)

@@ -156,7 +156,7 @@ class FlowTests(unittest.TestCase):
 
     def register(self, email, client=None):
         client = client or self.client
-        response = client.post("/api/v1/auth/register", json={"name": "Test Reviewer", "email": email, "password": "a-valid-test-password-12"}, headers=self.origin)
+        response = client.post("/api/v1/auth/register", json={"name": "Test Reviewer", "email": email, "password": "a-valid-test-password-12A7!"}, headers=self.origin)
         self.assertEqual(response.status_code, 201, response.text)
         self.assertIn("HttpOnly", response.headers["set-cookie"])
         return response
@@ -199,7 +199,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/v1/auth/session/logout", headers=self.origin).status_code, 204)
         self.assertEqual(self.client.get(base + "/").status_code, 401)
         self.assertEqual(self.client.post("/api/v1/auth/session/login", headers=self.origin, json={"email": "first@example.org", "password": "wrong-password"}).status_code, 401)
-        self.assertEqual(self.client.post("/api/v1/auth/session/login", headers=self.origin, json={"email": "first@example.org", "password": "a-valid-test-password-12"}).status_code, 200)
+        self.assertEqual(self.client.post("/api/v1/auth/session/login", headers=self.origin, json={"email": "first@example.org", "password": "a-valid-test-password-12A7!"}).status_code, 200)
 
     def test_project_submission_and_website_tier(self):
         self.register("project@example.org")

@@ -73,7 +73,7 @@ def main():
     users = []
     def create():
         account = {"email": f"acceptance-{secrets.token_hex(8)}@example.org",
-                   "password": secrets.token_urlsafe(32)}
+                   "password": "Az7!" + secrets.token_urlsafe(32)}
         _, headers = request("/auth/register", "POST", {"name": "Staging acceptance", **account}, expected=201, browser=True)
         users.append(account)
         cookie = headers.get("Set-Cookie", "")
@@ -167,7 +167,7 @@ def main():
             invalid = secrets.token_urlsafe(32)
             request("/auth/email/finish", "POST", {"code": invalid}, token, 400)
             request("/auth/password/recovery/finish", "POST", {
-                "email": a["email"], "code": invalid, "new_password": secrets.token_urlsafe(32)
+                "email": a["email"], "code": invalid, "new_password": "Az7!" + secrets.token_urlsafe(32)
             }, expected=400)
             print("PASS: mail endpoints accepted requests and rejected invalid codes. Inbox proof separate.", flush=True)
         else:
@@ -186,7 +186,7 @@ def main():
         a.pop("backup")
         a["token"] = request("/auth/login", "POST", credentials)[0]["access_token"]
         print("PASS: closure, MFA challenge, backup code, revocation, disable.", flush=True)
-        replacement = secrets.token_urlsafe(32)
+        replacement = "Az7!" + secrets.token_urlsafe(32)
         request("/auth/password", "POST", {"current_password": a["password"], "new_password": replacement}, a["token"], 204)
         request("/auth/me", token=a["token"], expected=401)
         a["password"] = replacement

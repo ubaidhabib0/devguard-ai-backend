@@ -41,7 +41,7 @@ class InboxProofTests(unittest.TestCase):
 
     @patch.multiple(main, STAGING=True, ENVIRONMENT="staging")
     def test_existing_account_is_untouched(self):
-        data = {"email": self.email, "password": uuid4().hex}
+        data = {"email": self.email, "password": "Aa7!" + uuid4().hex}
         self.assertEqual(self.client.post("auth/register", json={"name":"Existing", **data}).status_code, 201)
         with self.assertRaisesRegex(RuntimeError, "409"):
             exercise(self.client, self.email, self.fail)

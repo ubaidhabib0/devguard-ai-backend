@@ -90,7 +90,7 @@ class IdentityResendTests(unittest.TestCase):
                         message = server.messages[1][2]
                         self.assertEqual(message["subject"],"DevGuard AI password recovery")
                         code = message["text"].splitlines()[3]
-                        reset = {"email":self.credentials["email"],"code":code,"new_password":"fixture-new-password-123"}
+                        reset = {"email":self.credentials["email"],"code":code,"new_password":"fixture-new-password-123A7!"}
                         self.assertEqual(self.post("password/recovery/finish",reset,{}).status_code,204)
                         self.assertEqual(self.post("password/recovery/finish",reset,{}).status_code,400)
                         self.assertEqual(self.status().status_code,401)

@@ -32,7 +32,7 @@ class IdentityTests(unittest.TestCase):
                                  MFA_ENROLLMENT_ENABLED=True, MFA_KEY=self.key)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.password = "synthetic-password-only-123"
+        self.password = "synthetic-password-only-123A7!"
         self.credentials = {"email": f"identity-{uuid4().hex}@example.org", "password":self.password}
         self.user_id, self.headers = self.register(self.credentials)
 
@@ -188,7 +188,7 @@ class IdentityTests(unittest.TestCase):
         with patch.object(lifecycle,"RECOVERY_ENABLED",True), patch.object(lifecycle,"send_recovery_email") as mail:
             self.assertEqual(self.post("password/recovery/start",{"email":self.credentials["email"]},{}).status_code,202)
             code = mail.call_args.args[1]
-            new_password = "synthetic-replacement-password"
+            new_password = "synthetic-replacement-passwordA7!"
             self.assertEqual(self.post("password/recovery/finish",{"email":self.credentials["email"],
                 "code":code,"new_password":new_password},{}).status_code,204)
         self.credentials["password"]=new_password
