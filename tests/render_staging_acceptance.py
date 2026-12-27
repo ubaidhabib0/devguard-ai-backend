@@ -1,5 +1,6 @@
 """Bounded live acceptance for the explicitly provisioned disposable staging instance."""
 import io
+from contextlib import ExitStack
 import os
 import json
 import secrets
@@ -61,6 +62,13 @@ def main():
     else:
         raise RuntimeError("Staging never passed readiness.")
     assert request("/environment")[0] == {"environment": "staging", "payments_disabled": True}
+    try:
+        with opener.open(ORIGIN + "/staging/inbox-check", timeout=30):
+            raise AssertionError("Temporary inbox page still reachable")
+    except HTTPError as error:
+        with error:
+            assert error.code == 404, f"Unexpected inbox route status: {error.code}"
+    print("PASS: temporary inbox page absent.", flush=True)
     print("PASS: certificate-verified HTTPS, staging identity and database readiness.", flush=True)
     users = []
     def create():
@@ -187,7 +195,7 @@ def main():
         request("/auth/me", token=a["token"], expected=401)
         print("PASS: password change and all-device session revocation.", flush=True)
     finally:
-        for account in users:
+        def cleanup(account):
             # These are only newly created, ephemeral synthetic accounts.
             credentials = {"email":account["email"], "password":account["password"]}
             if account.get("backup"):
@@ -201,6 +209,10 @@ def main():
                 time.sleep(5)
             request("/auth/delete-account", "POST", {"current_password":account["password"], "confirmation":"DELETE"}, token, 204)
             request("/auth/me", token=token, expected=401)
+        # Attempt every cleanup even if a previous one fails.
+        with ExitStack() as pending:
+            for account in reversed(users):
+                pending.callback(cleanup, account)
         print("PASS: ephemeral synthetic account deletion and token invalidation.", flush=True)
 
 
