@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import os
 import json
 import secrets
+import string
 import ssl
 import time
 import zipfile
@@ -71,9 +72,17 @@ def main():
     print("PASS: temporary inbox page absent.", flush=True)
     print("PASS: certificate-verified HTTPS, staging identity and database readiness.", flush=True)
     users = []
+    def mixed_minimum():
+        random = secrets.SystemRandom()
+        groups = (string.ascii_uppercase, string.ascii_lowercase, string.digits, "!@#%")
+        chars = [random.choice(group) for group in groups]
+        chars.extend(random.choices(string.ascii_letters + string.digits, k=2))
+        random.shuffle(chars)
+        return "".join(chars)
+
     def create():
         account = {"email": f"acceptance-{secrets.token_hex(8)}@example.org",
-                   "password": "Az7!" + secrets.token_urlsafe(32)}
+                   "password": mixed_minimum() if not users else "Az7!" + secrets.token_urlsafe(32)}
         _, headers = request("/auth/register", "POST", {"name": "Staging acceptance", **account}, expected=201, browser=True)
         users.append(account)
         cookie = headers.get("Set-Cookie", "")
@@ -101,6 +110,7 @@ def main():
 
     try:
         a, b = create(), create()
+        print("PASS: six-character mixed password registration and login.", flush=True)
         token = a["token"]
         assert request("/auth/me", token=token)[0]["email"] == a["email"]
         assert request("/auth/me", cookie=b["cookie"])[0]["email"] == b["email"]
@@ -186,7 +196,11 @@ def main():
         a.pop("backup")
         a["token"] = request("/auth/login", "POST", credentials)[0]["access_token"]
         print("PASS: closure, MFA challenge, backup code, revocation, disable.", flush=True)
-        replacement = "Az7!" + secrets.token_urlsafe(32)
+        for invalid in ("Aa7!b", "missing-uppercase1!"):
+            request("/auth/password", "POST", {"current_password": a["password"], "new_password": invalid}, a["token"], 422)
+        replacement = mixed_minimum()
+        while replacement == a["password"]:
+            replacement = mixed_minimum()
         request("/auth/password", "POST", {"current_password": a["password"], "new_password": replacement}, a["token"], 204)
         request("/auth/me", token=a["token"], expected=401)
         a["password"] = replacement
