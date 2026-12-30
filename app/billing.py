@@ -26,6 +26,12 @@ def billing_enabled():
     return bool(STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET and any(STRIPE_PRICES.values()))
 
 
+def checkout_configured():
+    if BILLING_PROVIDER == "safepay":
+        return safepay.checkout_ready() and any(safepay.SAFEPAY_PLANS.values())
+    return BILLING_PROVIDER == "stripe" and billing_enabled()
+
+
 def require_billing():
     if not billing_enabled():
         raise HTTPException(503, "Stripe billing is not configured.")

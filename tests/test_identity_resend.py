@@ -53,8 +53,10 @@ class IdentityResendTests(unittest.TestCase):
                             "-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost",
                             "-keyout",str(key),"-out",str(cert)], check=True, capture_output=True, timeout=30)
             server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_context.minimum_version = ssl.TLSVersion.TLSv1_2
             server_context.load_cert_chain(cert, key)
             client_context = ssl.create_default_context(cafile=str(cert))
+            client_context.minimum_version = ssl.TLSVersion.TLSv1_2
             self.assertTrue(client_context.check_hostname)
             self.assertEqual(client_context.verify_mode, ssl.CERT_REQUIRED)
             with ThreadingHTTPServer(("127.0.0.1", 0), MailHandler) as server:

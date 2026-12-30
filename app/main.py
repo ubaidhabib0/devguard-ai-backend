@@ -139,7 +139,9 @@ def root():
 def environment():
     # A staging client checks this before transmitting any account data.
     # No credentials, build metadata, host names or database names are exposed.
-    return {"environment": ENVIRONMENT, "payments_disabled": STAGING}
+    # Report the checkout lock without making merchant API requests. Actual
+    # per-plan availability still requires the authenticated billing catalog.
+    return {"environment": ENVIRONMENT, "payments_disabled": STAGING or not billing.checkout_configured()}
 
 
 @app.get("/health")

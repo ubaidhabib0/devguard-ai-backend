@@ -127,6 +127,17 @@ class SafepayBillingTests(unittest.TestCase):
         self.assertNotIn("merchant", result.text)
         self.assertEqual(self.client.get("/api/v1/billing/configuration").status_code, 401)
 
+    def test_environment_reports_checkout_lock_without_provider_calls(self):
+        def disabled():
+            return self.client.get("/api/v1/environment").json()["payments_disabled"]
+
+        self.assertFalse(disabled())
+        with patch.object(safepay, "SAFEPAY_PLANS", {"monthly": "", "yearly": ""}):
+            self.assertTrue(disabled())
+        with patch.object(safepay, "SAFEPAY_ENV", "production"):
+            self.assertTrue(disabled())
+        self.provider.assert_not_called()
+
     def test_readiness_is_per_plan_and_live_requires_activation(self):
         with patch.object(safepay, "SAFEPAY_PLANS", {"monthly": PLAN_IDS["monthly"], "yearly": ""}):
             config = self.client.get("/api/v1/billing/configuration").json()
@@ -146,6 +157,7 @@ class SafepayBillingTests(unittest.TestCase):
         with (patch.multiple(safepay, BILLING_PROVIDER="unconfigured", SAFEPAY_ENV="production",
                              SAFEPAY_LIVE_ENABLED=False),
               patch.multiple(billing, BILLING_PROVIDER="unconfigured", SAFEPAY_ENV="production")):
+            self.assertTrue(self.client.get("/api/v1/environment").json()["payments_disabled"])
             config = self.client.get("/api/v1/billing/configuration")
             self.assertEqual(config.status_code, 200)
             payload = config.json()

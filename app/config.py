@@ -37,7 +37,30 @@ if SAFEPAY_ENV not in {"", "sandbox", "production"}:
     raise RuntimeError("SAFEPAY_ENV must be sandbox or production.")
 SAFEPAY_SECRET_KEY = os.environ.get("SAFEPAY_SECRET_KEY", "")
 SAFEPAY_WEBHOOK_SECRET = os.environ.get("SAFEPAY_WEBHOOK_SECRET", "")
-SAFEPAY_LIVE_ENABLED = os.environ.get("SAFEPAY_LIVE_ENABLED", "false").strip().lower() == "true"
+
+
+def enabled_flag(name):
+    value = os.environ.get(name, "false").strip().lower()
+    if value not in {"true", "false"}:
+        raise RuntimeError(f"{name} must be true or false.")
+    return value == "true"
+
+
+SAFEPAY_LIVE_ENABLED = enabled_flag("SAFEPAY_LIVE_ENABLED")
+STRIPE_LIVE_ENABLED = enabled_flag("STRIPE_LIVE_ENABLED")
+if SAFEPAY_LIVE_ENABLED and not (
+    PRODUCTION and BILLING_PROVIDER == "safepay" and SAFEPAY_ENV == "production"
+):
+    raise RuntimeError("Live Safepay requires an explicit production provider and environment.")
+if STRIPE_LIVE_ENABLED and not (PRODUCTION and BILLING_PROVIDER == "stripe"):
+    raise RuntimeError("Live Stripe requires the production Stripe provider.")
+if BILLING_PROVIDER == "stripe":
+    if PRODUCTION and (not STRIPE_LIVE_ENABLED or not STRIPE_SECRET_KEY.startswith(("sk_live_", "rk_live_"))):
+        raise RuntimeError("Production Stripe requires separate live approval and a live key.")
+    if not PRODUCTION and STRIPE_SECRET_KEY and not STRIPE_SECRET_KEY.startswith(("sk_test_", "rk_test_")):
+        raise RuntimeError("Non-production Stripe requires a test key.")
+if PRODUCTION and BILLING_PROVIDER == "safepay" and SAFEPAY_ENV != "production":
+    raise RuntimeError("Production Safepay cannot use sandbox plans.")
 SAFEPAY_PLANS = {
     term: os.environ.get(f"SAFEPAY_PLAN_{term.upper()}", "")
     for term in ("monthly", "yearly")
@@ -66,13 +89,6 @@ ACCOUNT_DELETION_ENABLED = ACCOUNT_DELETION_ENABLED == "true"
 
 # Lifecycle integrations require explicit operator approval and verified
 # delivery credentials. No recovery code is returned to an HTTP client.
-def enabled_flag(name):
-    value = os.environ.get(name, "false").strip().lower()
-    if value not in {"true", "false"}:
-        raise RuntimeError(f"{name} must be true or false.")
-    return value == "true"
-
-
 RECOVERY_ENABLED = enabled_flag("DEVGUARD_RECOVERY_ENABLED")
 EMAIL_VERIFICATION_ENABLED = enabled_flag("DEVGUARD_EMAIL_VERIFICATION_ENABLED")
 MFA_ENROLLMENT_ENABLED = enabled_flag("DEVGUARD_MFA_ENROLLMENT_ENABLED")

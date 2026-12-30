@@ -208,7 +208,7 @@ class AuthenticationSecurityTests(unittest.TestCase):
         data = {"current_password": self.credentials["password"], "confirmation": "DELETE"}
         self.assertEqual(self.client.post("/api/v1/auth/delete-account", headers=self.origin, json=data).status_code, 503)
         self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 200)
-        self.assertEqual(self.client.get("/api/v1/environment").json(), {"environment": "test", "payments_disabled": False})
+        self.assertEqual(self.client.get("/api/v1/environment").json(), {"environment": "test", "payments_disabled": True})
         with patch("app.main.ENVIRONMENT", "staging"), patch("app.main.STAGING", True), patch("app.main.SECURE_TRANSPORT", True):
             proof = self.client.get("/api/v1/environment")
             self.assertEqual(proof.json(), {"environment": "staging", "payments_disabled": True})
@@ -413,6 +413,23 @@ class ProductionConfigurationTests(unittest.TestCase):
             with self.subTest(values=values):
                 self.assertNotEqual(self.config_process(**values).returncode, 0)
 
+
+    def test_payment_environment_boundaries(self):
+        disabled = dict(BILLING_PROVIDER="unconfigured", SAFEPAY_ENV="production",
+                        SAFEPAY_LIVE_ENABLED="false", STRIPE_LIVE_ENABLED="false")
+        self.assertEqual(self.config_process(**disabled).returncode, 0)
+        for values in (
+            {"SAFEPAY_LIVE_ENABLED": "yes"},
+            {"SAFEPAY_LIVE_ENABLED": "true"},
+            {"STRIPE_LIVE_ENABLED": "true"},
+            {"BILLING_PROVIDER": "safepay", "SAFEPAY_ENV": "sandbox"},
+            {"DEVGUARD_ENV": "test", "BILLING_PROVIDER": "safepay", "SAFEPAY_LIVE_ENABLED": "true"},
+            {"BILLING_PROVIDER": "stripe", "STRIPE_SECRET_KEY": "sk_live_fixture"},
+            {"BILLING_PROVIDER": "stripe", "STRIPE_SECRET_KEY": "sk_test_fixture", "STRIPE_LIVE_ENABLED": "true"},
+            {"DEVGUARD_ENV": "test", "BILLING_PROVIDER": "stripe", "STRIPE_SECRET_KEY": "sk_live_fixture"},
+        ):
+            with self.subTest(values=values):
+                self.assertNotEqual(self.config_process(**{**disabled, **values}).returncode, 0)
 
     def test_staging_rejects_production_origins_databases_and_payment_credentials(self):
         base = {"DEVGUARD_ENV": "staging", "DATABASE_URL": "postgresql+psycopg://test:unused@localhost/devguard_staging",
