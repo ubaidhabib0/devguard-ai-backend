@@ -28,3 +28,9 @@ Production Safepay keys, webhook signing secret and monthly/yearly plan identifi
 The Resend account has no custom sending domain as of 30 December 2026. Staging's limited onboarding sender delivery does not establish general-purpose sending. Verify an owned domain via its DNS provider, use a domain-restricted production sending key, set the production sender address, verify message delivery privately, and enable each identity flag only when its acceptance checks pass.
 
 Package and platform signing gates belong to the frontend repository. Current development artifacts cannot be promoted as signed production packages. Actual payment activation and merchant settlement are outside this rollout.
+
+## CodeQL review
+
+The initial default-branch CodeQL run reported three backend alerts. The candidate explicitly requires TLS 1.2 or later with normal certificate and hostname verification in the website transport. The loopback HTTP test now records the Host request header in memory and uses a fixed response header, preserving the transport assertion without reflecting input.
+
+The password alert points to the fixed-length SHA-256 encoding that precedes salted, cost-12 bcrypt. The application stores the bcrypt result, never the SHA-256 digest. The encoding avoids bcrypt's input-length limit and changing it independently would break existing accounts. A new registration regression checks the actual stored bcrypt format, random salt and distinct long password suffixes. Keep the alert open for maintainer review of the complete hash construction; a passing test is not proof that every password is strong. Do not dismiss findings or remove password compatibility to make a dashboard green.

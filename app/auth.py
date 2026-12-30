@@ -62,6 +62,9 @@ def require_origin(request):
 
 
 def password_input(password):
+    # bcrypt accepts at most 72 bytes. This fixed-length encoding preserves
+    # all characters in the existing password format; it is never stored.
+    # Registration and reset persist only salted cost-12 bcrypt hashes.
     return sha256(password.encode()).hexdigest().encode("ascii")
 
 

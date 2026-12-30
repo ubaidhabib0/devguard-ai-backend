@@ -3,6 +3,8 @@ import os
 import subprocess
 import sys
 import unittest
+
+import bcrypt
 from datetime import timedelta
 from unittest.mock import patch
 from uuid import uuid4
@@ -14,7 +16,7 @@ import jwt
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.auth import COOKIE
+from app.auth import COOKIE, password_input
 from app.config import JWT_SECRET
 from app.db import Assessment, Base, BillingSubscription, Session, User, utc_now
 from app.main import requests_by_route
@@ -43,6 +45,20 @@ class AuthenticationSecurityTests(unittest.TestCase):
                                     json={"name": "Security Reviewer", **self.credentials})
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
+
+    def test_password_storage_uses_salted_bcrypt_and_keeps_long_suffix(self):
+        password = "Ab1!" + "x" * 118 + "!end"
+        self.credentials["password"] = password
+        self.register()
+        with Session() as db:
+            user = db.scalar(select(User).where(User.email == self.credentials["email"]))
+            self.assertIsNotNone(user)
+            encoded = user.password_hash.encode()
+        self.assertTrue(encoded.startswith(b"$2b$12$"))
+        self.assertNotEqual(encoded, password_input(password))
+        self.assertTrue(bcrypt.checkpw(password_input(password), encoded))
+        self.assertFalse(bcrypt.checkpw(password_input(password[:-1] + "X"), encoded))
+        self.assertNotEqual(encoded, bcrypt.hashpw(password_input(password), bcrypt.gensalt(rounds=12)))
 
     def test_logout_revokes_copied_cookie_and_bearer_and_allows_new_login(self):
         self.register()
