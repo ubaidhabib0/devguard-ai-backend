@@ -140,6 +140,30 @@ class SafepayBillingTests(unittest.TestCase):
             self.assertFalse(config["checkout_enabled"])
             self.assertEqual(self.client.post("/api/v1/billing/checkout?term=monthly", headers=self.origin).status_code, 503)
 
+    def test_prepared_production_environment_keeps_all_payment_actions_closed(self):
+        # This mirrors the production host's saved, disabled provider selection.
+        # Even test credentials present in memory must not enable provider operations.
+        with (patch.multiple(safepay, BILLING_PROVIDER="unconfigured", SAFEPAY_ENV="production",
+                             SAFEPAY_LIVE_ENABLED=False),
+              patch.multiple(billing, BILLING_PROVIDER="unconfigured", SAFEPAY_ENV="production")):
+            config = self.client.get("/api/v1/billing/configuration")
+            self.assertEqual(config.status_code, 200)
+            payload = config.json()
+            self.assertEqual(payload["provider"], "unconfigured")
+            for flag in ("billing_enabled", "checkout_enabled", "portal_enabled", "cancel_enabled"):
+                self.assertFalse(payload[flag], flag)
+            for term in ("monthly", "yearly"):
+                self.assertFalse(payload["plans"][term]["enabled"])
+                self.assertEqual(self.client.post(
+                    f"/api/v1/billing/checkout?term={term}", headers=self.origin).status_code, 503)
+            self.assertEqual(self.client.post("/api/v1/billing/portal", headers=self.origin).status_code, 503)
+            self.assertEqual(self.client.post("/api/v1/billing/sync", headers=self.origin, json={}).status_code, 503)
+            self.assertEqual(self.client.post("/api/v1/billing/cancel", headers=self.origin,
+                                              json={"reference": str(uuid4())}).status_code, 503)
+            self.assertEqual(self.send(self.event(str(uuid4()))).status_code, 503)
+            self.assertEqual(self.client.post("/api/v1/billing/webhook", content=b"{}").status_code, 503)
+            self.provider.assert_not_called()
+
     def test_legacy_portal_does_not_depend_on_checkout_plan_configuration(self):
         with Session.begin() as db:
             db.get(User, self.user_id).stripe_customer = "cus_" + uuid4().hex

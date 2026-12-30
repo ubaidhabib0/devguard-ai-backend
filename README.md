@@ -44,8 +44,8 @@ The built-in request limiter is per API process and uses the client address supp
 ### Account password changes
 
 The native-session candidate adds `POST /api/v1/auth/password` for a signed-in
-account. Supply `current_password` and a different `new_password` (12–128
-characters) in the JSON body. The backend verifies the current password, limits
+account. Supply `current_password` and a different `new_password` (6–128
+characters, including uppercase, lowercase, digit and ASCII punctuation) in the JSON body. The backend verifies the current password, limits
 attempts and body size, atomically updates the password hash and session
 version, and invalidates all existing sessions on success (HTTP 204). Cookie
 requests require the configured exact origin; scoped Shield tokens cannot use
@@ -142,3 +142,5 @@ credential rotation, synthetic parity, PostgreSQL and Redis integration, CORS,
 report rendering, failure and rate limits; test the switch on disposable staging
 accounts. Rollback is to set `SHIELD_PHISHING_ENABLED=false` and redeploy the backend.
 Do not retire the old checker until compatibility and live validation are confirmed.
+
+See [production rollout](docs/PRODUCTION_ROLLOUT.md) for deployment order, backup and disabled payment configuration.
