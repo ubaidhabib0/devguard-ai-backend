@@ -1,0 +1,41 @@
+# Dedicated disposable staging only. No production service or payment provider.
+services:
+  - type: web
+    name: devguard-ai-staging
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: feature/devguard-native-session-revocation
+    dockerfilePath: ./Dockerfile.staging
+    healthCheckPath: /api/v1/health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: DEVGUARD_ENV
+        value: staging
+      - key: STAGING_OWNER_DATABASE_URL
+        fromDatabase:
+          name: devguard-ai-staging-db
+          property: connectionString
+      - key: STAGING_RUNTIME_PASSWORD
+        generateValue: true
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DEVGUARD_MFA_KEY
+        generateValue: true
+      - key: DEVGUARD_MFA_ENROLLMENT_ENABLED
+        value: "true"
+      - key: BILLING_PROVIDER
+        value: unconfigured
+      - key: SAFEPAY_LIVE_ENABLED
+        value: "false"
+      - key: DEVGUARD_ACCOUNT_DELETION_ENABLED
+        value: "true"
+      - key: DEVGUARD_CLOSURE_REQUESTS_ENABLED
+        value: "true"
+      # The dedicated sender, sending key and staging recipient stay in Render.
+      - key: DEVGUARD_IDENTITY_MAIL_PROVIDER
+        value: resend
+      - key: DEVGUARD_RECOVERY_ENABLED
+        value: "false"
+      - key: DEVGUARD_EMAIL_VERIFICATION_ENABLED
+        value: "false"

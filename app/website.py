@@ -26,6 +26,7 @@ BRANDS = {
     "netflix": ("netflix.com",), "facebook": ("facebook.com", "meta.com"),
 }
 SSL_CONTEXT = ssl.create_default_context()
+SSL_CONTEXT.minimum_version = ssl.TLSVersion.TLSv1_2
 
 
 def parse_url(raw, *, allow_credentials=False):

@@ -127,6 +127,17 @@ class SafepayBillingTests(unittest.TestCase):
         self.assertNotIn("merchant", result.text)
         self.assertEqual(self.client.get("/api/v1/billing/configuration").status_code, 401)
 
+    def test_environment_reports_checkout_lock_without_provider_calls(self):
+        def disabled():
+            return self.client.get("/api/v1/environment").json()["payments_disabled"]
+
+        self.assertFalse(disabled())
+        with patch.object(safepay, "SAFEPAY_PLANS", {"monthly": "", "yearly": ""}):
+            self.assertTrue(disabled())
+        with patch.object(safepay, "SAFEPAY_ENV", "production"):
+            self.assertTrue(disabled())
+        self.provider.assert_not_called()
+
     def test_readiness_is_per_plan_and_live_requires_activation(self):
         with patch.object(safepay, "SAFEPAY_PLANS", {"monthly": PLAN_IDS["monthly"], "yearly": ""}):
             config = self.client.get("/api/v1/billing/configuration").json()
@@ -139,6 +150,31 @@ class SafepayBillingTests(unittest.TestCase):
             self.assertEqual(config["mode"], "live")
             self.assertFalse(config["checkout_enabled"])
             self.assertEqual(self.client.post("/api/v1/billing/checkout?term=monthly", headers=self.origin).status_code, 503)
+
+    def test_prepared_production_environment_keeps_all_payment_actions_closed(self):
+        # This mirrors the production host's saved, disabled provider selection.
+        # Even test credentials present in memory must not enable provider operations.
+        with (patch.multiple(safepay, BILLING_PROVIDER="unconfigured", SAFEPAY_ENV="production",
+                             SAFEPAY_LIVE_ENABLED=False),
+              patch.multiple(billing, BILLING_PROVIDER="unconfigured", SAFEPAY_ENV="production")):
+            self.assertTrue(self.client.get("/api/v1/environment").json()["payments_disabled"])
+            config = self.client.get("/api/v1/billing/configuration")
+            self.assertEqual(config.status_code, 200)
+            payload = config.json()
+            self.assertEqual(payload["provider"], "unconfigured")
+            for flag in ("billing_enabled", "checkout_enabled", "portal_enabled", "cancel_enabled"):
+                self.assertFalse(payload[flag], flag)
+            for term in ("monthly", "yearly"):
+                self.assertFalse(payload["plans"][term]["enabled"])
+                self.assertEqual(self.client.post(
+                    f"/api/v1/billing/checkout?term={term}", headers=self.origin).status_code, 503)
+            self.assertEqual(self.client.post("/api/v1/billing/portal", headers=self.origin).status_code, 503)
+            self.assertEqual(self.client.post("/api/v1/billing/sync", headers=self.origin, json={}).status_code, 503)
+            self.assertEqual(self.client.post("/api/v1/billing/cancel", headers=self.origin,
+                                              json={"reference": str(uuid4())}).status_code, 503)
+            self.assertEqual(self.send(self.event(str(uuid4()))).status_code, 503)
+            self.assertEqual(self.client.post("/api/v1/billing/webhook", content=b"{}").status_code, 503)
+            self.provider.assert_not_called()
 
     def test_legacy_portal_does_not_depend_on_checkout_plan_configuration(self):
         with Session.begin() as db:

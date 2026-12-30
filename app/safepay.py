@@ -213,6 +213,8 @@ def checkout(term, user, db):
     if not isinstance(token, str) or not 16 <= len(token) <= 4096:
         raise HTTPException(502, "The payment service returned an invalid checkout token.")
     user = db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
+    if user is None:
+        raise HTTPException(401, "Sign in to continue.")
     if effective_tier(user) == "pro":
         raise HTTPException(409, "Your account already has Pro access. Manage the existing subscription first.")
     existing = db.scalar(select(BillingSubscription).where(

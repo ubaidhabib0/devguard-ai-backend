@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, UniqueConstraint, create_engine, event, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, UniqueConstraint, create_engine, event, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -38,6 +38,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(254), unique=True)
     password_hash: Mapped[str] = mapped_column(String(100))
     auth_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     role: Mapped[str] = mapped_column(String(10), default="user")
     subscription_tier: Mapped[str] = mapped_column(String(10), default="free")
     scans_used: Mapped[int] = mapped_column(Integer, default=0)
@@ -132,6 +133,63 @@ class BillingEvent(Base):
     period_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, server_default=func.now())
+
+
+class PasswordRecovery(Base):
+    __tablename__ = "password_recovery"
+    __table_args__ = (
+        CheckConstraint("length(token_sha256) = 64", name="ck_recovery_digest"),
+        CheckConstraint("auth_version >= 0", name="ck_recovery_auth_version"),
+        CheckConstraint("expires_at > requested_at", name="ck_recovery_expiry"),
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    token_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    auth_version: Mapped[int] = mapped_column(Integer)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AccountClosureRequest(Base):
+    __tablename__ = "account_closure_requests"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending','withdrawn','in_review','resolved')", name="ck_closure_status"),
+        CheckConstraint("updated_at >= requested_at", name="ck_closure_update"),
+        Index("ix_closure_status_requested", "status", "requested_at"),
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(12), default="pending", server_default="pending")
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EmailVerification(Base):
+    __tablename__ = "email_verification"
+    __table_args__ = (
+        CheckConstraint("length(token_sha256) = 64", name="ck_verify_digest"),
+        CheckConstraint("auth_version >= 0", name="ck_verify_version"),
+        CheckConstraint("expires_at > requested_at", name="ck_verify_expiry"),
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    token_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    auth_version: Mapped[int] = mapped_column(Integer)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AccountMfa(Base):
+    __tablename__ = "account_mfa"
+    __table_args__ = (
+        CheckConstraint("enrollment_version >= 0 AND last_step >= -1 AND failed_attempts >= 0", name="ck_mfa_counters"),
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    encrypted_secret: Mapped[str] = mapped_column(String(512))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    enrollment_version: Mapped[int] = mapped_column(Integer)
+    enrollment_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_step: Mapped[int] = mapped_column(BigInteger, default=-1)
+    backup_digests: Mapped[list] = mapped_column(JSON, default=list)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 connection_options = {}

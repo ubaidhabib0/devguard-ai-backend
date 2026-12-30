@@ -2,6 +2,7 @@ import io
 import ipaddress
 import os
 import stat
+import ssl
 import tempfile
 import threading
 import time
@@ -24,7 +25,7 @@ from app.archive import MAX_RATIO, ScanError, extract_archive
 from app.db import Base, engine
 from app.main import app
 from app.project import github_reference, project_scan
-from app.website import parse_url, phishing_scan, request_site, validate_target, website_scan
+from app.website import SSL_CONTEXT, parse_url, phishing_scan, request_site, validate_target, website_scan
 
 
 def zipped(files, *, compression=zipfile.ZIP_STORED):
@@ -78,11 +79,18 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(phishing_scan(url, flags, True)["verdict"], "Suspicious indicators")
         lookup.assert_called_once()
 
+    def test_website_tls_context_requires_verified_modern_tls(self):
+        self.assertTrue(SSL_CONTEXT.check_hostname)
+        self.assertEqual(SSL_CONTEXT.verify_mode, ssl.CERT_REQUIRED)
+        self.assertGreaterEqual(SSL_CONTEXT.minimum_version, ssl.TLSVersion.TLSv1_2)
+
     def test_head_transport_observes_real_response(self):
+        observed_hosts = []
         class Handler(BaseHTTPRequestHandler):
             def do_HEAD(self):
                 self.send_response(204)
-                self.send_header("X-Observed-Host", self.headers["Host"])
+                observed_hosts.append(self.headers["Host"])
+                self.send_header("X-Observed-Response", "fixture-response")
                 self.end_headers()
 
             def log_message(self, *_):
@@ -96,7 +104,8 @@ class SafetyTests(unittest.TestCase):
                 with patch("app.website.resolve_public", return_value=[ipaddress.ip_address("127.0.0.1")]):
                     status, headers, tls = request_site(f"http://example.org:{port}/", time.monotonic() + 3)
                 self.assertEqual(status, 204)
-                self.assertEqual(headers["X-Observed-Host"], f"example.org:{port}")
+                self.assertEqual(observed_hosts, [f"example.org:{port}"])
+                self.assertEqual(headers["X-Observed-Response"], "fixture-response")
                 self.assertEqual(tls, {})
             finally:
                 server.shutdown()
@@ -156,7 +165,7 @@ class FlowTests(unittest.TestCase):
 
     def register(self, email, client=None):
         client = client or self.client
-        response = client.post("/api/v1/auth/register", json={"name": "Test Reviewer", "email": email, "password": "a-valid-test-password-12"}, headers=self.origin)
+        response = client.post("/api/v1/auth/register", json={"name": "Test Reviewer", "email": email, "password": "a-valid-test-password-12A7!"}, headers=self.origin)
         self.assertEqual(response.status_code, 201, response.text)
         self.assertIn("HttpOnly", response.headers["set-cookie"])
         return response
@@ -199,7 +208,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/v1/auth/session/logout", headers=self.origin).status_code, 204)
         self.assertEqual(self.client.get(base + "/").status_code, 401)
         self.assertEqual(self.client.post("/api/v1/auth/session/login", headers=self.origin, json={"email": "first@example.org", "password": "wrong-password"}).status_code, 401)
-        self.assertEqual(self.client.post("/api/v1/auth/session/login", headers=self.origin, json={"email": "first@example.org", "password": "a-valid-test-password-12"}).status_code, 200)
+        self.assertEqual(self.client.post("/api/v1/auth/session/login", headers=self.origin, json={"email": "first@example.org", "password": "a-valid-test-password-12A7!"}).status_code, 200)
 
     def test_project_submission_and_website_tier(self):
         self.register("project@example.org")

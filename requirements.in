@@ -12,3 +12,5 @@ stripe>=12,<16
 tomli>=2,<3; python_version < '3.11'
 idna>=3.10,<4
 packaging>=24,<27
+cryptography>=51,<52
+pyotp>=2.9,<3

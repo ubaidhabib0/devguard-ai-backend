@@ -26,6 +26,12 @@ def billing_enabled():
     return bool(STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET and any(STRIPE_PRICES.values()))
 
 
+def checkout_configured():
+    if BILLING_PROVIDER == "safepay":
+        return safepay.checkout_ready() and any(safepay.SAFEPAY_PLANS.values())
+    return BILLING_PROVIDER == "stripe" and billing_enabled()
+
+
 def require_billing():
     if not billing_enabled():
         raise HTTPException(503, "Stripe billing is not configured.")
@@ -68,6 +74,8 @@ def checkout(term: Literal["monthly", "yearly"], user: User = Depends(resolve_us
     if not STRIPE_PRICES[term]:
         raise HTTPException(503, "This payment plan is not available yet.")
     user = db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
+    if user is None:
+        raise HTTPException(401, "Sign in to continue.")
     if effective_tier(user) == "pro":
         raise HTTPException(409, "Use Manage billing to change your subscription.")
     try:
