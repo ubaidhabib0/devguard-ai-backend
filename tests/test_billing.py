@@ -306,8 +306,106 @@ class SafepayBillingTests(unittest.TestCase):
         event["data"].pop("reference")
         with Session() as db:
             event["data"]["customer_email"] = db.get(User, self.user_id).email
+        sub = self.subscription_response(event, reference)
+        del sub["data"]["subscription"]["reference"]
+        self.provider.side_effect = [sub]
         self.assertEqual(self.send(event).status_code, 409)
         self.assertFalse(self.sync(reference)["verified"])
+
+    @staticmethod
+    def subscription_response(event, reference):
+        data = event["data"]
+        return {"data": {"subscription": {
+            "token": data["id"], "reference": reference, "plan_id": data["plan_id"],
+            "price_amount": str(data["amount"]), "price_currency": data["currency"],
+            "price_money": {"amount": str(data["amount"]), "currency": data["currency"]},
+            "status": "ACTIVE",
+        }}}
+
+    def test_first_reference_less_payment_resolves_once_and_replays_offline(self):
+        reference, _ = self.checkout("yearly")
+        event = self.event(reference, plan_id=PLAN_IDS["yearly"], amount=1390,
+                           current_period_end_date={"seconds": self.now + 365 * 86400})
+        data = event["data"]
+        del data["reference"]
+        self.provider.reset_mock()
+        self.provider.side_effect = [self.subscription_response(event, reference)]
+        self.assertEqual(self.send(event).status_code, 200)
+        self.assertEqual(self.send(event).status_code, 200)
+        self.assertEqual(self.provider.call_count, 1)
+        request = self.provider.call_args
+        self.assertEqual(request.args, ("GET", "https://sandbox.api.getsafepay.com/client/subscriptions/v1/" + data["id"]))
+        self.assertEqual(request.kwargs["headers"], {"X-SFPY-MERCHANT-SECRET": "test-only-merchant-secret"})
+        self.assertEqual(self.sync(reference)["user"]["subscription_tier"], "pro")
+        with Session() as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(BillingEvent).where(
+                BillingEvent.subscription_id == reference)), 1)
+
+    def test_subscription_read_cannot_grant_or_replace_signed_payment(self):
+        reference, _ = self.checkout()
+        created = self.event(reference, "subscription.created")
+        del created["data"]["reference"]
+        self.provider.side_effect = [self.subscription_response(created, reference)]
+        self.assertEqual(self.send(created).status_code, 200)
+        state = self.sync(reference)
+        self.assertTrue(state["verified"])
+        self.assertEqual(state["user"]["subscription_tier"], "free")
+        paid = self.event(reference, offset=1)
+        del paid["data"]["reference"]
+        self.assertEqual(self.send(paid).status_code, 200)
+        self.assertEqual(self.sync(reference)["user"]["subscription_tier"], "pro")
+
+    def test_untrusted_events_do_not_trigger_a_lookup(self):
+        reference, _ = self.checkout()
+        event = self.event(reference)
+        del event["data"]["reference"]
+        self.provider.reset_mock()
+        self.assertEqual(self.send(event, signature="0" * 128).status_code, 401)
+        for change in ({"id": "sub_bad/path"}, {"reference": ""}, {"reference": None}, {"status": []}):
+            invalid = copy.deepcopy(event)
+            invalid["data"].update(change)
+            self.assertEqual(self.send(invalid).status_code, 400)
+        self.provider.assert_not_called()
+
+    def test_subscription_mismatch_cannot_bind_or_grant(self):
+        reference, _ = self.checkout()
+        event = self.event(reference)
+        del event["data"]["reference"]
+        for change in ({"token": "sub_other"}, {"plan_id": "plan_other"}, {"price_amount": "1"},
+                       {"price_currency": "PKR"}, {"price_money": {"amount": "1", "currency": "USD"}},
+                       {"reference": str(uuid4())}, {"reference": None}):
+            with self.subTest(change=change):
+                response = self.subscription_response(event, reference)
+                response["data"]["subscription"].update(change)
+                self.provider.side_effect = [response]
+                self.assertEqual(self.send(event).status_code, 409)
+        with Session() as db:
+            self.assertIsNone(db.get(BillingSubscription, reference).provider_subscription_id)
+        self.assertFalse(self.sync(reference)["verified"])
+        self.assertEqual(self.sync(reference)["user"]["subscription_tier"], "free")
+
+    def test_failed_subscription_read_allows_clean_retry(self):
+        reference, _ = self.checkout()
+        event = self.event(reference)
+        del event["data"]["reference"]
+        self.provider.side_effect = [httpx.ReadTimeout("private detail"), self.subscription_response(event, reference)]
+        with self.assertLogs("app.safepay", level="WARNING") as logs:
+            response = self.send(event)
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("private detail", response.text + str(logs.output))
+        self.assertFalse(self.sync(reference)["verified"])
+        self.assertEqual(self.send(event).status_code, 200)
+        self.assertEqual(self.sync(reference)["user"]["subscription_tier"], "pro")
+
+    def test_late_bound_subscription_takes_priority_over_newer_checkout(self):
+        first, _ = self.checkout()
+        with Session.begin() as db:
+            db.get(BillingSubscription, first).created_at = utc_now() - timedelta(hours=2)
+        second, _ = self.checkout()
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.send(self.event(first, "subscription.created")).status_code, 200)
+        self.assertEqual(self.sync()["reference"], first)
+        self.assertEqual(self.client.post("/api/v1/billing/checkout?term=monthly", headers=self.origin).status_code, 409)
 
     def test_created_event_binds_once_without_granting_and_next_event_can_use_sub_id(self):
         reference, _ = self.checkout()
