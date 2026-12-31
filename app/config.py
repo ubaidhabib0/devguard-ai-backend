@@ -61,6 +61,8 @@ if BILLING_PROVIDER == "stripe":
         raise RuntimeError("Non-production Stripe requires a test key.")
 if PRODUCTION and BILLING_PROVIDER == "safepay" and SAFEPAY_ENV != "production":
     raise RuntimeError("Production Safepay cannot use sandbox plans.")
+if not PRODUCTION and BILLING_PROVIDER == "safepay" and SAFEPAY_ENV == "production":
+    raise RuntimeError("Non-production Safepay cannot contact the live provider.")
 SAFEPAY_PLANS = {
     term: os.environ.get(f"SAFEPAY_PLAN_{term.upper()}", "")
     for term in ("monthly", "yearly")

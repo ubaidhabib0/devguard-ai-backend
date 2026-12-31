@@ -16,7 +16,7 @@ from uuid import UUID
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.exc import IntegrityError
 
 from .auth import profile
@@ -90,6 +90,7 @@ def provider_id(value, prefix):
 def api_request(method, path):
     require_configured()
     operation = ("plan_lookup" if method == "GET" and path.startswith("/client/plans/v1/") else
+                 "subscription_lookup" if method == "GET" and path.startswith("/client/subscriptions/v1/") else
                  "checkout_token" if path == "/client/passport/v1/token" else
                  "subscription_cancel" if path.startswith("/client/subscriptions/v1/") and path.endswith("/cancel") else
                  "provider_request")
@@ -172,11 +173,19 @@ def plan_enabled(term):
         return enabled
 
 
+def subscription_priority():
+    # A delayed event for an older checkout may arrive after a newer attempt.
+    # Always manage a bound nonterminal subscription before any pending URL.
+    bound = BillingSubscription.provider_subscription_id.is_not(None)
+    return case((bound & BillingSubscription.status.not_in(TERMINAL), 0), else_=1)
+
+
 def owned_subscription(db, user_id, reference=None, *, lock=False):
     query = select(BillingSubscription).where(BillingSubscription.user_id == user_id,
                                               BillingSubscription.provider == "safepay",
                                               BillingSubscription.environment == SAFEPAY_ENV)
-    query = query.where(BillingSubscription.id == reference) if reference else query.order_by(BillingSubscription.created_at.desc()).limit(1)
+    query = query.where(BillingSubscription.id == reference) if reference else query.order_by(
+        subscription_priority(), BillingSubscription.created_at.desc()).limit(1)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     record = db.scalar(query)
@@ -220,7 +229,7 @@ def checkout(term, user, db):
     existing = db.scalar(select(BillingSubscription).where(
         BillingSubscription.user_id == user.id, BillingSubscription.provider == "safepay",
         BillingSubscription.environment == SAFEPAY_ENV, BillingSubscription.status.not_in(TERMINAL)
-    ).order_by(BillingSubscription.created_at.desc()).limit(1))
+    ).order_by(subscription_priority(), BillingSubscription.created_at.desc()).limit(1))
     if existing and (existing.provider_subscription_id or existing.cancel_requested_at):
         raise HTTPException(409, "Manage your existing subscription before starting another checkout.")
     if existing and utc(existing.created_at) > utc_now() - timedelta(minutes=65):
@@ -291,6 +300,45 @@ def verify_event(raw, signature):
     return event
 
 
+def checkout_reference(value):
+    try:
+        return str(UUID(value))
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise HTTPException(400, "Invalid checkout reference.") from exc
+
+
+def resolve_reference(data, subscription_id):
+    """Resolve ownership only for an already authenticated v2 event."""
+    if "reference" in data:
+        return checkout_reference(data["reference"])
+
+    # Replays and renewals use the immutable local binding even during an outage.
+    # Close the read transaction before contacting the merchant API.
+    with Session() as db:
+        bound = db.scalar(select(BillingSubscription.id).where(
+            BillingSubscription.provider == "safepay",
+            BillingSubscription.environment == SAFEPAY_ENV,
+            BillingSubscription.provider_subscription_id == subscription_id))
+    if bound:
+        return bound
+
+    # Some v2 payloads omit the merchant reference on first delivery. A provider
+    # read can supply that reference, never the payment state or paid period.
+    result = api_request("GET", f"/client/subscriptions/v1/{subscription_id}")
+    sub = result.get("subscription") if isinstance(result, dict) else None
+    amount, currency = data.get("amount"), data.get("currency")
+    if (not isinstance(sub, dict) or sub.get("token") != subscription_id
+            or sub.get("plan_id") != data.get("plan_id")
+            or type(amount) is not int or sub.get("price_amount") != str(amount)
+            or sub.get("price_currency") != currency or not sub.get("reference")):
+        raise HTTPException(409, "The event has no verified checkout reference.")
+    money = sub.get("price_money")
+    if money is not None and (not isinstance(money, dict) or money.get("amount") != str(amount)
+                              or money.get("currency") != currency):
+        raise HTTPException(409, "The subscription price is inconsistent.")
+    return checkout_reference(sub["reference"])
+
+
 def process_event(raw, signature):
     event = verify_event(raw, signature)
     kind = event["type"]
@@ -308,12 +356,9 @@ def process_event(raw, signature):
     event_ns = timestamp_ns(event.get("created_at"))
     if event_ns > int((utc_now() + timedelta(minutes=5)).timestamp()) * 1_000_000_000:
         raise HTTPException(400, "Invalid event timestamp.")
-    reference = data.get("reference")
-    if reference is not None:
-        try:
-            reference = str(UUID(reference))
-        except (ValueError, AttributeError, TypeError) as exc:
-            raise HTTPException(400, "Invalid checkout reference.") from exc
+    if not isinstance(data.get("status"), str):
+        raise HTTPException(400, "Invalid subscription state.")
+    reference = resolve_reference(data, subscription_id)
     # Delivery-attempt metadata can change on a retry; the signed business payload cannot.
     digest = hashlib.sha256(json.dumps({key: event[key] for key in ("token", "type", "version", "created_at", "data")},
                                      sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -321,7 +366,7 @@ def process_event(raw, signature):
         with Session.begin() as db:
             record = db.scalar(select(BillingSubscription).where(
                 BillingSubscription.provider == "safepay", BillingSubscription.environment == SAFEPAY_ENV,
-                BillingSubscription.id == reference if reference else BillingSubscription.provider_subscription_id == subscription_id))
+                BillingSubscription.id == reference))
             if not record:
                 raise HTTPException(409, "The event has no verified checkout reference.")
             # Use the same lock order as checkout/cancellation. A subscription ID is bound once.
@@ -329,8 +374,6 @@ def process_event(raw, signature):
             record = db.scalar(select(BillingSubscription).where(BillingSubscription.id == record.id).with_for_update().execution_options(populate_existing=True))
             if record.provider_subscription_id not in {None, subscription_id}:
                 raise HTTPException(409, "The subscription does not match its checkout reference.")
-            if not record.provider_subscription_id and not reference:
-                raise HTTPException(409, "The event has no verified checkout reference.")
             if data.get("plan_id") != record.plan_id or type(data.get("amount")) is not int or data["amount"] != record.unit_amount or data.get("currency") != record.currency:
                 raise HTTPException(409, "The payment does not match the selected plan.")
             duplicate = db.scalar(select(BillingEvent).where(BillingEvent.provider == "safepay", BillingEvent.environment == SAFEPAY_ENV, BillingEvent.event_id == event_id))
