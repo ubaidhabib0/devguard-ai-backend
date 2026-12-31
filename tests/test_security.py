@@ -423,6 +423,7 @@ class ProductionConfigurationTests(unittest.TestCase):
             {"SAFEPAY_LIVE_ENABLED": "true"},
             {"STRIPE_LIVE_ENABLED": "true"},
             {"BILLING_PROVIDER": "safepay", "SAFEPAY_ENV": "sandbox"},
+            {"DEVGUARD_ENV": "development", "BILLING_PROVIDER": "safepay", "SAFEPAY_ENV": "production"},
             {"DEVGUARD_ENV": "test", "BILLING_PROVIDER": "safepay", "SAFEPAY_LIVE_ENABLED": "true"},
             {"BILLING_PROVIDER": "stripe", "STRIPE_SECRET_KEY": "sk_live_fixture"},
             {"BILLING_PROVIDER": "stripe", "STRIPE_SECRET_KEY": "sk_test_fixture", "STRIPE_LIVE_ENABLED": "true"},
